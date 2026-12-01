@@ -118,6 +118,8 @@ describe('Matter descriptor and level conversion', () => {
 });
 
 describe('MatterFanBridge and shared FanStateManager', () => {
+  const ctx = {} as never;
+
   it('routes fan, light, and sleep commands through FanStateManager and pushes state to Matter', async () => {
     const api = fakeMatterApi();
     const transport = new FakeTuyaDevice();
@@ -128,7 +130,7 @@ describe('MatterFanBridge and shared FanStateManager', () => {
     const bridge = new MatterFanBridge(api as never, device, stateManager, log);
     const acc = bridge.buildAccessory();
 
-    await acc.handlers?.fanControl?.percentSettingChange?.({ percentSetting: 80, oldPercentSetting: 0 });
+    await acc.handlers?.fanControl?.percentSettingChange?.({ percentSetting: 80, oldPercentSetting: 0 }, ctx);
     expect(transport.state[DP.power]).toBe(true);
     expect(transport.state[DP.speed]).toBe(4);
     expect(api.updateAccessoryState).toHaveBeenCalledWith(
@@ -137,11 +139,11 @@ describe('MatterFanBridge and shared FanStateManager', () => {
       expect.objectContaining({ fanMode: 3, percentCurrent: 80, percentSetting: 80 }),
     );
 
-    await acc.handlers?.fanControl?.fanModeChange?.({ fanMode: 1 as never, oldFanMode: 3 as never });
+    await acc.handlers?.fanControl?.fanModeChange?.({ fanMode: 1 as never, oldFanMode: 3 as never }, ctx);
     expect(transport.state[DP.speed]).toBe(1);
 
     const lightPart = acc.parts?.find(p => p.id === 'light');
-    await lightPart?.handlers?.onOff?.on?.({});
+    await lightPart?.handlers?.onOff?.on?.({}, ctx);
     expect(transport.state[DP.lightPower]).toBe(true);
     expect(api.updateAccessoryState).toHaveBeenCalledWith(
       bridge.uuid,
@@ -150,18 +152,18 @@ describe('MatterFanBridge and shared FanStateManager', () => {
       'light',
     );
 
-    await lightPart?.handlers?.levelControl?.moveToLevel?.({ level: 254 } as never);
+    await lightPart?.handlers?.levelControl?.moveToLevel?.({ level: 254 } as never, ctx);
     expect(transport.state[DP.lightBrightness]).toBe(100);
 
-    await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.({ level: 1 } as never);
+    await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.({ level: 1 } as never, ctx);
     expect(transport.state[DP.lightPower]).toBe(false);
 
-    await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.({ level: percentToMatterLevel(50) } as never);
+    await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.({ level: percentToMatterLevel(50) } as never, ctx);
     expect(transport.state[DP.lightBrightness]).toBe(50);
     expect(transport.state[DP.lightPower]).toBe(true);
 
     const sleepPart = acc.parts?.find(p => p.id === 'sleep');
-    await sleepPart?.handlers?.onOff?.on?.({});
+    await sleepPart?.handlers?.onOff?.on?.({}, ctx);
     expect(transport.state[DP.mode]).toBe('Sleep');
     expect(api.updateAccessoryState).toHaveBeenCalledWith(
       bridge.uuid,
@@ -185,7 +187,7 @@ describe('MatterFanBridge and shared FanStateManager', () => {
 
     vi.spyOn(transport, 'set').mockRejectedValueOnce(new Error('device unreachable'));
 
-    await expect(acc.handlers?.onOff?.on?.({})).rejects.toThrow('device unreachable');
+    await expect(acc.handlers?.onOff?.on?.({}, ctx)).rejects.toThrow('device unreachable');
     expect(stateManager.state.power).toBe(false);
     expect(api.updateAccessoryState).toHaveBeenCalledWith(
       bridge.uuid,
@@ -243,7 +245,7 @@ describe('MatterFanBridge and shared FanStateManager', () => {
     const matterAcc = matterBridge.buildAccessory();
 
     // A Matter speed change immediately updates HAP's state and characteristic push:
-    await matterAcc.handlers?.fanControl?.percentSettingChange?.({ percentSetting: 60, oldPercentSetting: 0 });
+    await matterAcc.handlers?.fanControl?.percentSettingChange?.({ percentSetting: 60, oldPercentSetting: 0 }, ctx);
     expect(hapHandlers.get('RotationSpeed')?.onGet?.()).toBe(60);
     expect(fanService.updateCharacteristic).toHaveBeenCalledWith('RotationSpeed', 60);
 

@@ -68,11 +68,12 @@ describe('/keys validateKeysRequest()', () => {
     expect(() => validateKeysRequest({ clientId: 'id', secret: '', ids: ['a'] })).toThrow(/secret/);
   });
 
-  it('rejects ids that is missing, empty, not an array, or contains a non-string', () => {
+  it('rejects ids that is missing, empty, not an array, or contains a non-string or empty string', () => {
     expect(() => validateKeysRequest({ clientId: 'id', secret: 'sec' })).toThrow(/ids/);
     expect(() => validateKeysRequest({ clientId: 'id', secret: 'sec', ids: [] })).toThrow(/ids/);
     expect(() => validateKeysRequest({ clientId: 'id', secret: 'sec', ids: 'a' })).toThrow(/ids/);
     expect(() => validateKeysRequest({ clientId: 'id', secret: 'sec', ids: ['a', 123] })).toThrow(/ids/);
+    expect(() => validateKeysRequest({ clientId: 'id', secret: 'sec', ids: ['a', ''] })).toThrow(/ids/);
   });
 
   it('rejects a region outside the set the UI offers, but allows it to be absent', () => {

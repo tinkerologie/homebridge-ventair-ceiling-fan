@@ -375,6 +375,17 @@ describe('fan control', () => {
 
     expect(accessory.services.filter(s => s.UUID === 'Switch')).toHaveLength(0);
   });
+
+  it('removes a cached Lightbulb service when hasLight is turned off', async () => {
+    const { platform, accessory, device } = harness({ hasLight: false });
+    accessory.addService('Lightbulb', 'Family Room Fan Light');
+
+    const transport = new FakeTuyaDevice();
+    await transport.connect();
+    new CeilingFanAccessory(platform as never, accessory as never, device as never, transport);
+
+    expect(accessory.services.filter(s => s.UUID === 'Lightbulb')).toHaveLength(0);
+  });
 });
 
 describe('accessory information', () => {

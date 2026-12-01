@@ -27,6 +27,7 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
   private readonly devices: VentairDevice[];
   /** IDs from the RAW config — see `removeStaleAccessories`. */
   private readonly configuredIds: string[];
+  private readonly transports: TuyapiDevice[] = [];
 
   constructor(
     public readonly log: Logging,
@@ -46,6 +47,23 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
         this.log.error('Device setup failed:', error instanceof Error ? error.message : error);
       });
     });
+
+    // Release every fan's single LAN session immediately on bridge shutdown/restart
+    // instead of leaving sockets open until TCP keepalive times out.
+    this.api.on('shutdown', () => {
+      this.shutdown();
+    });
+  }
+
+  private shutdown(): void {
+    for (const transport of this.transports) {
+      try {
+        transport.disconnect();
+      } catch (error) {
+        this.log.debug('Transport disconnect failed during shutdown:', error instanceof Error ? error.message : error);
+      }
+    }
+    this.transports.length = 0;
   }
 
   configureAccessory(accessory: PlatformAccessory): void {
@@ -110,22 +128,29 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
     const transport = new TuyapiDevice({ id: device.id, key: device.key, version, ip, label: device.name }, this.log);
     const stateManager = new FanStateManager(device, transport, this.log);
 
-    const existing = this.accessories.get(uuid);
-    if (existing) {
-      this.log.info('Restoring accessory from cache:', existing.displayName);
-      existing.context.device = device;
-      new CeilingFanAccessory(this, existing, device, transport, stateManager);
-    } else {
-      this.log.info('Adding new ceiling fan:', device.name);
-      const accessory = new this.api.platformAccessory(device.name, uuid, this.api.hap.Categories.FAN);
-      accessory.context.device = device;
-      new CeilingFanAccessory(this, accessory, device, transport, stateManager);
-      this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+    try {
+      const existing = this.accessories.get(uuid);
+      if (existing) {
+        this.log.info('Restoring accessory from cache:', existing.displayName);
+        existing.context.device = device;
+        new CeilingFanAccessory(this, existing, device, transport, stateManager);
+      } else {
+        this.log.info('Adding new ceiling fan:', device.name);
+        const accessory = new this.api.platformAccessory(device.name, uuid, this.api.hap.Categories.FAN);
+        accessory.context.device = device;
+        new CeilingFanAccessory(this, accessory, device, transport, stateManager);
+        this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+      }
+
+      if (this.isMatterEnabled()) {
+        await this.registerMatter(device, stateManager);
+      }
+    } catch (error) {
+      transport.disconnect();
+      throw error;
     }
 
-    if (this.isMatterEnabled()) {
-      await this.registerMatter(device, stateManager);
-    }
+    this.transports.push(transport);
   }
 
   /**

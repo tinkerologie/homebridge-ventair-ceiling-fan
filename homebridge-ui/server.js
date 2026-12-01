@@ -21,8 +21,8 @@ export function validateKeysRequest(body) {
   if (typeof secret !== 'string' || !secret) {
     throw new RequestError('secret must be a non-empty string');
   }
-  if (!Array.isArray(ids) || ids.length === 0 || !ids.every(id => typeof id === 'string')) {
-    throw new RequestError('ids must be a non-empty array of strings');
+  if (!Array.isArray(ids) || ids.length === 0 || !ids.every(id => typeof id === 'string' && id.length > 0)) {
+    throw new RequestError('ids must be a non-empty array of non-empty strings');
   }
   // The region picks the Tuya data centre the credentials are signed against, so it must
   // be one of the four the UI offers — never whatever string the client happened to send.

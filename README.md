@@ -23,7 +23,7 @@ Control Ventair Skyfan DC ceiling fans from HomeKit, over your local network.
 | | |
 | --- | --- |
 | Homebridge | 1.8.0 or later (2.x recommended) |
-| Node.js | `^22.12.0 \|\| ^24.0.0` |
+| Node.js | `^22.12.0 \|\| ^24.0.0 \|\| ^26.0.0` |
 
 ## Installation
 

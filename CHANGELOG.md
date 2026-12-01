@@ -7,11 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- Use patched minimatch tooling and enforce aggregate CI validation.
+## [2.2.0] - 2026-12-01
 
 ### Added
+
+- Node.js 26 support (`engines.node` updated to `^22.12.0 || ^24.0.0 || ^26.0.0` and CI matrix expanded to test Node 22, 24, and 26), resolving compatibility warnings on Homebridge installations running Node.js v26 (#56).
+
+### Fixed
+
+- Cleanly disconnect all active Tuya LAN transports when Homebridge emits `shutdown`, and disconnect a transport if per-device setup fails partway through, releasing each fan's single LAN session immediately on bridge restarts (#56).
+- Remove any cached `Lightbulb` service when `hasLight` is turned off in config, matching the cleanup behaviour of `exposeModeSwitches` (#56).
+- Use patched `minimatch` and `glob` tooling and enforce aggregate CI validation.
+
+### Security
+
+- Cap `TuyaCloud` HTTP response buffering at 1 MiB to prevent unbounded memory growth from malformed or hostile responses (#56).
+- Harden UDP broadcast decoding (`decodeBroadcast`) to require non-empty string `gwId` and `ip` fields, reject empty device IDs in the custom UI `/keys` endpoint, and align `config.schema.json` device ID validation (`minLength`, `maxLength`, `pattern`) with `DeviceSchema` (#56).
 
 ### Changed
 
@@ -25,8 +36,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Contribution governance: issues without a `bug` or `enhancement` label are labeled automatically when their type can be determined (issues labeled `question`, `duplicate`, `invalid`, `wontfix`, or `no-type` are skipped), so CodeRabbit can plan them. Pull requests that conflict with the default branch are labeled, and their authors are notified in a comment. Stale issues and pull requests are labeled after 14 days without activity and closed 30 days later. PR governance now re-validates a human-authored, non-draft PR when a bot such as CodeRabbit edits its description, instead of skipping the check and reporting a pass, only maintainers with write access may use `None` instead of linking an issue, and a link to an issue that does not exist now fails the check.
 - Tinkerologie-Bot now posts one comment on pull requests that fail PR governance, listing every problem to fix, and updates it once they are fixed. PR governance runs from the default branch's workflow (`pull_request_target`), so a pull request cannot change its own check.
 - Update repository URLs and documentation references to tinkerologie organization.
-
-### Fixed
 
 ## [2.1.1] - 2026-09-24
 

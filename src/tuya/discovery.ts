@@ -28,10 +28,15 @@ export function decodeBroadcast(buf: Buffer): DiscoveredDevice | null {
   }
   const body = buf.subarray(HEADER_BYTES, buf.length - SUFFIX_BYTES);
   const parsed = tryParse(body) ?? tryParse(tryDecrypt(body));
-  if (!parsed?.gwId || !parsed.ip) {
+  if (typeof parsed?.gwId !== 'string' || !parsed.gwId || typeof parsed.ip !== 'string' || !parsed.ip) {
     return null;
   }
-  return { id: String(parsed.gwId), ip: String(parsed.ip), version: String(parsed.version ?? '3.3') };
+  const version = typeof parsed.version === 'string' && parsed.version
+    ? parsed.version
+    : typeof parsed.version === 'number'
+      ? String(parsed.version)
+      : '3.3';
+  return { id: parsed.gwId, ip: parsed.ip, version };
 }
 
 function tryParse(body: Buffer | null): Record<string, unknown> | null {

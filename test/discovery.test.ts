@@ -50,6 +50,12 @@ describe('decodeBroadcast', () => {
   it('returns null when the frame is too short to contain a payload', () => {
     expect(decodeBroadcast(Buffer.alloc(10))).toBeNull();
   });
+
+  it('returns null when gwId or ip is not a non-empty string', () => {
+    expect(decodeBroadcast(frame(Buffer.from(JSON.stringify({ gwId: { bad: true }, ip: '192.0.2.11' }))))).toBeNull();
+    expect(decodeBroadcast(frame(Buffer.from(JSON.stringify({ gwId: 'bf01000000000000000a', ip: 12345 }))))).toBeNull();
+    expect(decodeBroadcast(frame(Buffer.from(JSON.stringify({ gwId: '', ip: '192.0.2.11' }))))).toBeNull();
+  });
 });
 
 describe('discover', () => {

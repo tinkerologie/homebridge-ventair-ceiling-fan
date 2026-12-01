@@ -106,7 +106,7 @@ describe('platform lifecycle', () => {
 
   it('sets up remaining devices when one device setup throws', async () => {
     const { log, api, handlers } = harness();
-    (CeilingFanAccessory as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+    (CeilingFanAccessory as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(function () {
       throw new Error('boom');
     });
 
@@ -237,6 +237,43 @@ describe('platform lifecycle', () => {
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('discovery'), 'network down');
     // The failure was contained — it did not propagate to the top-level catch.
     expect(log.error).not.toHaveBeenCalled();
+  });
+
+  it('disconnects all active transports when Homebridge emits shutdown', async () => {
+    const { log, api, handlers } = harness();
+    const tuyapiMock = TuyapiDevice as unknown as ReturnType<typeof vi.fn>;
+    tuyapiMock.mockClear();
+
+    const devices = [
+      { ...device, id: 'a'.repeat(20), name: 'Fan One', ip: '192.0.2.10' },
+      { ...device, id: 'b'.repeat(20), name: 'Fan Two', ip: '192.0.2.11' },
+    ];
+    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices } as never, api as never);
+    await handlers.didFinishLaunching?.();
+    await vi.waitFor(() => expect(tuyapiMock).toHaveBeenCalledTimes(2));
+
+    const instances = tuyapiMock.mock.results.map(r => r.value as { disconnect: ReturnType<typeof vi.fn> });
+    handlers.shutdown?.();
+
+    for (const instance of instances) {
+      expect(instance.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('disconnects the transport if accessory setup throws after creating it', async () => {
+    const { log, api, handlers } = harness();
+    const tuyapiMock = TuyapiDevice as unknown as ReturnType<typeof vi.fn>;
+    tuyapiMock.mockClear();
+    (CeilingFanAccessory as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(function () {
+      throw new Error('setup failed');
+    });
+
+    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] } as never, api as never);
+    await handlers.didFinishLaunching?.();
+    await vi.waitFor(() => expect(log.error).toHaveBeenCalled());
+
+    const transport = tuyapiMock.mock.results[0].value as { disconnect: ReturnType<typeof vi.fn> };
+    expect(transport.disconnect).toHaveBeenCalledTimes(1);
   });
 });
 

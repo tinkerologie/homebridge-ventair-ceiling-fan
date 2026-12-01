@@ -64,6 +64,13 @@ export class CeilingFanAccessory {
       this.light.getCharacteristic(Characteristic.Brightness)
         .onSet(v => this.runWrite(() => this.stateManager.setLightBrightness(v as number)))
         .onGet(() => this.read(() => this.stateManager.state.lightBrightness));
+    } else {
+      // hasLight turned off after being on: drop the cached Lightbulb service instead
+      // of leaving a dead light tile in the Home app.
+      const cachedLight = this.accessory.getService(S.Lightbulb);
+      if (cachedLight) {
+        this.accessory.removeService(cachedLight);
+      }
     }
 
     const sleepSubtype = 'sleep';

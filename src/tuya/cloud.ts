@@ -30,6 +30,7 @@ const EMPTY_BODY_HASH = crypto.createHash('sha256').update('').digest('hex');
 const DEVICE_ID_RE = /^[A-Za-z0-9]{16,26}$/;
 
 const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_RESPONSE_BYTES = 1024 * 1024; // 1 MiB — Tuya device responses are <4 KiB
 
 /**
  * Errors worth re-trying on the alternate address family: the address resolved but the
@@ -52,6 +53,9 @@ function isConnectFailure(error: unknown): boolean {
 function transportError(error: unknown): Error {
   if (error instanceof Error && error.name === 'TimeoutError') {
     return new Error('Tuya API request timed out', { cause: error });
+  }
+  if (error instanceof Error && error.name === 'ResponseTooLargeError') {
+    return new Error('Tuya API response exceeded size limit', { cause: error });
   }
   return new Error('Could not reach the Tuya API — check your network connection', { cause: error });
 }
@@ -235,8 +239,25 @@ export class TuyaCloud {
         { hostname: this.host, path, method: 'GET', headers, agent, timeout: REQUEST_TIMEOUT_MS },
         res => {
           const chunks: Buffer[] = [];
-          res.on('data', chunk => chunks.push(chunk as Buffer));
-          res.on('end', () => resolve({ statusCode: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+          let totalBytes = 0;
+          let exceeded = false;
+          res.on('data', (chunk: Buffer) => {
+            if (exceeded) {
+              return;
+            }
+            totalBytes += chunk.length;
+            if (totalBytes > MAX_RESPONSE_BYTES) {
+              exceeded = true;
+              req.destroy(Object.assign(new Error('Tuya API response exceeded size limit'), { name: 'ResponseTooLargeError' }));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            if (!exceeded) {
+              resolve({ statusCode: res.statusCode, body: Buffer.concat(chunks).toString('utf8') });
+            }
+          });
           res.on('error', reject);
         },
       );

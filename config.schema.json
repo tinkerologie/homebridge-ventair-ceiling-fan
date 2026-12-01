@@ -29,7 +29,10 @@
               "type": "string",
               "title": "Device ID",
               "required": true,
-              "description": "Tuya device ID"
+              "minLength": 16,
+              "maxLength": 26,
+              "pattern": "^[A-Za-z0-9]{16,26}$",
+              "description": "Tuya device ID (16–26 letters or digits)"
             },
             "key": {
               "type": "string",

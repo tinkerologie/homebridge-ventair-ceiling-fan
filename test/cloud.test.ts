@@ -301,4 +301,21 @@ describe('TuyaCloud error mapping', () => {
     const cloud = new TuyaCloud(CLIENT_ID, SECRET, 'eu');
     await expect(cloud.getDevice(VALID_ID)).rejects.toThrow(/device not found/i);
   });
+
+  it('rejects responses exceeding the size limit without buffering unboundedly', async () => {
+    requestMock.mockImplementationOnce((_opts, cb) => {
+      const req = new FakeRequest();
+      const res = new EventEmitter() as EventEmitter & { statusCode: number };
+      res.statusCode = 200;
+      cb(res);
+      queueMicrotask(() => {
+        res.emit('data', Buffer.alloc(1024 * 1024 + 1));
+        res.emit('end');
+      });
+      return req;
+    });
+
+    const cloud = new TuyaCloud(CLIENT_ID, SECRET, 'eu');
+    await expect(cloud.authenticate()).rejects.toThrow(/size limit/i);
+  });
 });

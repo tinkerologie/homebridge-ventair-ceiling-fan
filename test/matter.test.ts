@@ -203,8 +203,9 @@ describe('MatterFanBridge and shared FanStateManager', () => {
 
     const fixture = host.createAccessory(baseDevice.name, host.api.hap.uuid.generate(baseDevice.id));
     const stateManager = new FanStateManager(baseDevice, transport, host.log);
-    new CeilingFanAccessory(host.platform, fixture.accessory, baseDevice, transport, stateManager);
+    new CeilingFanAccessory(host.platform, fixture.accessory, baseDevice, stateManager);
     const matterBridge = new MatterFanBridge(matter, baseDevice, stateManager, host.log);
+    matterBridge.attach();
     const matterAcc = matterBridge.buildAccessory();
 
     const fanService = fixture.getService(host.Service.Fanv2)!;
@@ -223,5 +224,34 @@ describe('MatterFanBridge and shared FanStateManager', () => {
       'fanControl',
       expect.objectContaining({ percentCurrent: 100, percentSetting: 100 }),
     );
+  });
+
+  it('subscribes to FanStateManager changes only after attach() and stops pushing after detach()', () => {
+    const api = createFakeMatterApi();
+    const transport = new FakeTuyaDevice();
+    const log = createTestLogger();
+    const stateManager = new FanStateManager(baseDevice, transport, log);
+    const bridge = new MatterFanBridge(api, baseDevice, stateManager, log);
+
+    // Before attach(): early state events must not push to an unregistered endpoint.
+    transport.emitDps({ [DP.power]: true, [DP.speed]: 2 });
+    expect(api.updateAccessoryState).not.toHaveBeenCalled();
+
+    // After attach() (idempotent): state events push to Matter.
+    bridge.attach();
+    bridge.attach();
+    transport.emitDps({ [DP.speed]: 4 });
+    expect(api.updateAccessoryState).toHaveBeenCalledWith(
+      bridge.uuid,
+      'fanControl',
+      expect.objectContaining({ percentCurrent: 80, percentSetting: 80 }),
+    );
+
+    // After detach() (idempotent): no further pushes reach Matter.
+    api.updateAccessoryState.mockClear();
+    bridge.detach();
+    bridge.detach();
+    transport.emitDps({ [DP.power]: false });
+    expect(api.updateAccessoryState).not.toHaveBeenCalled();
   });
 });

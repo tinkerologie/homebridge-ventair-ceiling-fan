@@ -72,4 +72,60 @@ describe('FanStateManager', () => {
     expect(manager.state.power).toBe(false);
     expect(manager.state.speedStep).toBe(3);
   });
+
+  it('start() connects a disconnected transport once and refreshes state on connect', async () => {
+    const { transport, manager } = makeManager();
+    transport.state = { [DP.power]: false, [DP.speed]: 4 };
+    const connectSpy = vi.spyOn(transport, 'connect');
+
+    manager.start();
+    manager.start(); // idempotent
+
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(manager.state.speedStep).toBe(4));
+  });
+
+  it('start() immediately triggers initial refresh when the transport is already connected', async () => {
+    const transport = new FakeTuyaDevice();
+    transport.state = { [DP.power]: false, [DP.speed]: 5 };
+    await transport.connect();
+    const log = { debug: vi.fn(), warn: vi.fn() };
+    const manager = new FanStateManager({ name: 'Study Fan' }, transport, log);
+    const connectSpy = vi.spyOn(transport, 'connect');
+
+    manager.start();
+    expect(connectSpy).not.toHaveBeenCalled();
+
+    await manager.setPower(true);
+    expect(transport.state[DP.power]).toBe(true);
+    expect(transport.state[DP.speed]).toBe(5);
+  });
+
+  it('stop() detaches the transport dps listener, disconnects once, and suppresses further updates', () => {
+    const { transport, manager } = makeManager();
+    const disconnectSpy = vi.spyOn(transport, 'disconnect');
+    const seen: unknown[] = [];
+    manager.onChange(patch => seen.push(patch));
+
+    manager.start();
+    manager.stop();
+    manager.stop(); // idempotent
+
+    expect(disconnectSpy).toHaveBeenCalledTimes(1);
+
+    // Inbound DPs after stop() must not update state or notify listeners
+    transport.emitDps({ [DP.power]: true, [DP.speed]: 4 });
+    expect(manager.state.power).toBe(false);
+    expect(seen).toEqual([]);
+  });
+
+  it('start() is a no-op after stop()', () => {
+    const { transport, manager } = makeManager();
+    const connectSpy = vi.spyOn(transport, 'connect');
+
+    manager.stop();
+    manager.start();
+
+    expect(connectSpy).not.toHaveBeenCalled();
+  });
 });

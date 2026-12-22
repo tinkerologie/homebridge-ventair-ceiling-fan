@@ -1,6 +1,7 @@
 import type { MatterAccessory } from 'homebridge';
 import { describe, expect, it, vi } from 'vitest';
-import { createHomebridgeHost, type FakeMatterApi } from './helpers/index.js';
+import { DP } from '../src/dps.js';
+import { createHomebridgeHost, type FakeMatterApi, type FakeTuyaDevice } from './helpers/index.js';
 
 vi.mock('../src/tuya/discovery.js', () => ({
   discover: vi.fn().mockResolvedValue([{ id: 'a'.repeat(20), ip: '192.0.2.11', version: '3.3' }]),
@@ -13,20 +14,22 @@ vi.mock('../src/accessory.js', () => ({
   CeilingFanAccessory: vi.fn(),
 }));
 
-// Transport construction is what carries the resolved protocol version — mocked so the
-// tests can assert on the options it was handed without opening a socket.
-vi.mock('../src/tuya/tuyapi.js', () => ({
-  TuyapiDevice: vi.fn(class {
-    connected = false;
-    connect = vi.fn().mockResolvedValue(undefined);
-    disconnect = vi.fn();
-    set = vi.fn().mockResolvedValue(undefined);
-    get = vi.fn().mockResolvedValue({});
-    onDps = vi.fn(() => () => {});
-    onConnected = vi.fn();
-    onDisconnected = vi.fn();
-  }),
-}));
+// Transport construction is what carries the resolved protocol version — mocked with a
+// FakeTuyaDevice-backed class so platform tests can assert on constructor options, spy
+// on connect/disconnect, and simulate inbound DPs without opening a socket.
+vi.mock('../src/tuya/tuyapi.js', async () => {
+  const { FakeTuyaDevice: BaseFakeTuyaDevice } = await import('./helpers/fake-tuya-device.js');
+  return {
+    TuyapiDevice: vi.fn(function () {
+      const instance = new BaseFakeTuyaDevice();
+      vi.spyOn(instance, 'connect');
+      vi.spyOn(instance, 'disconnect');
+      vi.spyOn(instance, 'set');
+      vi.spyOn(instance, 'get');
+      return instance;
+    }),
+  };
+});
 
 const { HomebridgeVentairCeilingFan } = await import('../src/platform.js');
 const { CeilingFanAccessory } = await import('../src/accessory.js');
@@ -36,7 +39,12 @@ const { matterUuid } = await import('../src/matter.js');
 
 const device = { id: 'a'.repeat(20), key: 'k'.repeat(16), name: 'Family Room Fan' };
 
-function cachedMatterAccessory(matter: FakeMatterApi, uuid: string, displayName: string): MatterAccessory {
+function cachedMatterAccessory(
+  matter: FakeMatterApi,
+  uuid: string,
+  displayName: string,
+  clusters: MatterAccessory['clusters'] = {},
+): MatterAccessory {
   return {
     UUID: uuid,
     displayName,
@@ -45,7 +53,7 @@ function cachedMatterAccessory(matter: FakeMatterApi, uuid: string, displayName:
     model: 'Skyfan DC',
     serialNumber: uuid,
     context: {},
-    clusters: {},
+    clusters,
   };
 }
 
@@ -64,11 +72,15 @@ describe('platform lifecycle', () => {
     expect(removed).toEqual([stale]);
   });
 
-  it('registers a configured device that has no cached accessory', async () => {
+  it('registers a configured device that has no cached accessory and tracks it in platform.accessories', async () => {
     const host = createHomebridgeHost();
-    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
     host.emit('didFinishLaunching');
     await vi.waitFor(() => expect(host.api.registerPlatformAccessories).toHaveBeenCalled());
+
+    const uuid = host.api.hap.uuid.generate(device.id);
+    const [, , registered] = host.api.registerPlatformAccessories.mock.calls[0];
+    expect(platform.accessories.get(uuid)).toBe(registered[0]);
   });
 
   it('registers nothing when every device is invalid', async () => {
@@ -303,17 +315,87 @@ describe('Matter platform lifecycle', () => {
     expect(matter.unregisterPlatformAccessories).not.toHaveBeenCalled();
   });
 
-  it('keeps a cached Matter accessory when registerPlatformAccessories rejects transiently', async () => {
+  it('keeps a cached Matter accessory and leaves the active HAP fan connected when registerPlatformAccessories rejects transiently', async () => {
     const host = createHomebridgeHost({ matterEnabled: true });
     const matter = host.matter!;
+    const tuyapiMock = vi.mocked(TuyapiDevice);
+    tuyapiMock.mockClear();
     matter.registerPlatformAccessories.mockRejectedValueOnce(new Error('bridge not ready'));
 
     const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
     platform.configureMatterAccessory(cachedMatterAccessory(matter, matterUuid(device.id), device.name));
 
     await platform.discoverDevices();
-    expect(host.log.error).toHaveBeenCalledWith(expect.stringContaining('Setup failed'), expect.anything());
+    expect(host.log.error).toHaveBeenCalledWith(expect.stringContaining('Matter setup failed'), 'bridge not ready');
     expect(matter.unregisterPlatformAccessories).not.toHaveBeenCalled();
+    expect(host.api.registerPlatformAccessories).toHaveBeenCalledTimes(1);
+
+    const transport = tuyapiMock.mock.results[0].value as FakeTuyaDevice;
+    expect(transport.disconnect).not.toHaveBeenCalled();
+    expect(transport.connect).toHaveBeenCalledTimes(1);
+
+    // Failed Matter bridge was never attached, so inbound DPs do not push to Matter.
+    matter.updateAccessoryState.mockClear();
+    transport.emitDps({ [DP.power]: true, [DP.speed]: 3 });
+    expect(matter.updateAccessoryState).not.toHaveBeenCalled();
+  });
+
+  it('stops the state manager when Matter registration rejects in Matter-only mode', async () => {
+    const host = createHomebridgeHost({ hapEnabled: false, matterEnabled: true });
+    const matter = host.matter!;
+    const tuyapiMock = vi.mocked(TuyapiDevice);
+    tuyapiMock.mockClear();
+    matter.registerPlatformAccessories.mockRejectedValueOnce(new Error('bridge not ready'));
+
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host.api);
+    await platform.discoverDevices();
+
+    expect(host.log.error).toHaveBeenCalledWith(expect.stringContaining('Matter setup failed'), 'bridge not ready');
+    const transport = tuyapiMock.mock.results[0].value as FakeTuyaDevice;
+    expect(transport.connect).not.toHaveBeenCalled();
+    expect(transport.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches Matter state updates only after registerPlatformAccessories resolves and detaches on shutdown', async () => {
+    const host = createHomebridgeHost({ matterEnabled: true });
+    const matter = host.matter!;
+    const tuyapiMock = vi.mocked(TuyapiDevice);
+    tuyapiMock.mockClear();
+
+    let resolveRegister!: () => void;
+    matter.registerPlatformAccessories.mockImplementationOnce(
+      () => new Promise<void>(resolve => {
+        resolveRegister = resolve;
+      }),
+    );
+
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host.api);
+    const setupPromise = platform.discoverDevices();
+    await vi.waitFor(() => expect(matter.registerPlatformAccessories).toHaveBeenCalledTimes(1));
+
+    const transport = tuyapiMock.mock.results[0].value as FakeTuyaDevice;
+    // Early DP arrival while registration is still pending must not push to Matter.
+    transport.emitDps({ [DP.power]: true, [DP.speed]: 2 });
+    expect(matter.updateAccessoryState).not.toHaveBeenCalled();
+
+    resolveRegister();
+    await setupPromise;
+
+    // Post-registration DP arrival pushes to Matter.
+    matter.updateAccessoryState.mockClear();
+    transport.emitDps({ [DP.speed]: 4 });
+    expect(matter.updateAccessoryState).toHaveBeenCalledWith(
+      matterUuid(device.id),
+      'fanControl',
+      expect.objectContaining({ percentCurrent: 80, percentSetting: 80 }),
+    );
+
+    // Shutdown detaches Matter bridge and stops FanStateManager.
+    matter.updateAccessoryState.mockClear();
+    host.emit('shutdown');
+    expect(transport.disconnect).toHaveBeenCalledTimes(1);
+    transport.emitDps({ [DP.power]: false });
+    expect(matter.updateAccessoryState).not.toHaveBeenCalled();
   });
 
   it('catches and logs a rejected Matter unregister instead of an unhandled rejection', async () => {
@@ -330,5 +412,143 @@ describe('Matter platform lifecycle', () => {
       expect.stringContaining('stale Matter'),
       'bridge unreachable',
     );
+  });
+});
+
+describe('Homebridge 2.6 transport gating and Matter-only mode', () => {
+  it('runs Matter-only mode cleanly when HAP is disabled, skipping HAP setup and HAP stale cleanup', async () => {
+    const host = createHomebridgeHost({ hapEnabled: false, matterEnabled: true });
+    const matter = host.matter!;
+    const tuyapiMock = vi.mocked(TuyapiDevice);
+    tuyapiMock.mockClear();
+    vi.mocked(CeilingFanAccessory).mockClear();
+
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host.api);
+    platform.configureAccessory(host.createAccessory('Stale HAP Fan', 'uuid-hap-stale').accessory);
+    const staleMatter = cachedMatterAccessory(matter, 'uuid-matter-stale', 'Stale Matter Fan');
+    platform.configureMatterAccessory(staleMatter);
+
+    await platform.discoverDevices();
+
+    expect(CeilingFanAccessory).not.toHaveBeenCalled();
+    expect(host.api.registerPlatformAccessories).not.toHaveBeenCalled();
+    expect(host.api.unregisterPlatformAccessories).not.toHaveBeenCalled();
+    expect(matter.registerPlatformAccessories).toHaveBeenCalledTimes(1);
+    expect(matter.unregisterPlatformAccessories).toHaveBeenCalledWith(expect.any(String), expect.any(String), [staleMatter]);
+
+    const transport = tuyapiMock.mock.results[0].value as FakeTuyaDevice;
+    expect(transport.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips bridged HAP setup and cleanup in HAP externals-only mode while keeping Matter active', async () => {
+    const host = createHomebridgeHost({ hapEnabled: true, hapExternalsOnly: true, matterEnabled: true });
+    const matter = host.matter!;
+    vi.mocked(CeilingFanAccessory).mockClear();
+
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host.api);
+    platform.configureAccessory(host.createAccessory('Stale HAP Fan', 'uuid-hap-stale').accessory);
+
+    await platform.discoverDevices();
+
+    expect(CeilingFanAccessory).not.toHaveBeenCalled();
+    expect(host.api.registerPlatformAccessories).not.toHaveBeenCalled();
+    expect(host.api.unregisterPlatformAccessories).not.toHaveBeenCalled();
+    expect(matter.registerPlatformAccessories).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips bridged Matter setup and cleanup in Matter externals-only mode while keeping HAP active', async () => {
+    const host = createHomebridgeHost({ hapEnabled: true, matterEnabled: true, matterExternalsOnly: true });
+    const matter = host.matter!;
+
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host.api);
+    platform.configureMatterAccessory(cachedMatterAccessory(matter, 'uuid-matter-stale', 'Stale Matter Fan'));
+
+    await platform.discoverDevices();
+
+    expect(host.api.registerPlatformAccessories).toHaveBeenCalledTimes(1);
+    expect(matter.registerPlatformAccessories).not.toHaveBeenCalled();
+    expect(matter.unregisterPlatformAccessories).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'both disabled', options: { hapEnabled: false, matterEnabled: false } },
+    { label: 'HAP externals-only and Matter disabled', options: { hapEnabled: true, hapExternalsOnly: true, matterEnabled: false } },
+    { label: 'both externals-only', options: { hapEnabled: true, hapExternalsOnly: true, matterEnabled: true, matterExternalsOnly: true } },
+  ])('opens zero Tuya transports and logs one warning when neither transport can publish bridged accessories ($label)', async ({ options }) => {
+    const host = createHomebridgeHost(options);
+    const tuyapiMock = vi.mocked(TuyapiDevice);
+    tuyapiMock.mockClear();
+    vi.mocked(discover).mockClear();
+
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    await platform.discoverDevices();
+
+    expect(discover).not.toHaveBeenCalled();
+    expect(tuyapiMock).not.toHaveBeenCalled();
+    expect(host.api.registerPlatformAccessories).not.toHaveBeenCalled();
+    if (host.matter) {
+      expect(host.matter.registerPlatformAccessories).not.toHaveBeenCalled();
+    }
+    expect(host.log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays compatible with Homebridge 1.8 and Homebridge 2.0-2.4 lacking 2.5+ transport flags', async () => {
+    const host1x = createHomebridgeHost({ legacy1x: true });
+    const platform1x = new HomebridgeVentairCeilingFan(host1x.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host1x.api);
+    await platform1x.discoverDevices();
+    expect(host1x.api.registerPlatformAccessories).toHaveBeenCalledTimes(1);
+
+    const hostPre25 = createHomebridgeHost({ legacyPre25: true, matterEnabled: true });
+    const platformPre25 = new HomebridgeVentairCeilingFan(hostPre25.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, hostPre25.api);
+    await platformPre25.discoverDevices();
+    expect(hostPre25.api.registerPlatformAccessories).toHaveBeenCalledTimes(1);
+    expect(hostPre25.matter!.registerPlatformAccessories).toHaveBeenCalledTimes(1);
+  });
+
+  it('seeds Remembered Speed from cached Matter fanControl.percentSetting in Matter-only mode', async () => {
+    const host = createHomebridgeHost({ hapEnabled: false, matterEnabled: true });
+    const matter = host.matter!;
+    const tuyapiMock = vi.mocked(TuyapiDevice);
+    tuyapiMock.mockClear();
+
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host.api);
+    platform.configureMatterAccessory(
+      cachedMatterAccessory(matter, matterUuid(device.id), device.name, {
+        fanControl: { percentSetting: 80, percentCurrent: 80 },
+      }),
+    );
+
+    await platform.discoverDevices();
+
+    const registered = host.registeredMatterAccessories.get(matterUuid(device.id))!;
+    const transport = tuyapiMock.mock.results[0].value as FakeTuyaDevice;
+
+    // Fan turns on from standstill with no DP 3 reported by hardware -> resumes step 4 (80%).
+    await registered.handlers?.onOff?.on?.({}, host.matterContext);
+    expect(transport.state[DP.power]).toBe(true);
+    expect(transport.state[DP.speed]).toBe(4);
+  });
+
+  it('falls back to Speed Step 1 in Matter-only mode when cached percentSetting is 0 or absent', async () => {
+    const host = createHomebridgeHost({ hapEnabled: false, matterEnabled: true });
+    const matter = host.matter!;
+    const tuyapiMock = vi.mocked(TuyapiDevice);
+    tuyapiMock.mockClear();
+
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host.api);
+    platform.configureMatterAccessory(
+      cachedMatterAccessory(matter, matterUuid(device.id), device.name, {
+        fanControl: { percentSetting: 0, percentCurrent: 0 },
+      }),
+    );
+
+    await platform.discoverDevices();
+
+    const registered = host.registeredMatterAccessories.get(matterUuid(device.id))!;
+    const transport = tuyapiMock.mock.results[0].value as FakeTuyaDevice;
+
+    await registered.handlers?.onOff?.on?.({}, host.matterContext);
+    expect(transport.state[DP.power]).toBe(true);
+    expect(transport.state[DP.speed]).toBe(1);
   });
 });

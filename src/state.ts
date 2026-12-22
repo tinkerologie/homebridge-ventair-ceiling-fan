@@ -39,6 +39,8 @@ export class FanStateManager {
    * already landed here" — see `write()`/`reconcileAfterFailure`.
    */
   private readonly keyVersion: Partial<Record<keyof FanState, number>> = {};
+  /** Tracks which `keyVersion` was already published by an inbound confirmed-write echo. */
+  private readonly notifiedVersion: Partial<Record<keyof FanState, number>> = {};
   private versionCounter = 0;
 
   /**
@@ -180,6 +182,10 @@ export class FanStateManager {
     await this.write({ lightBrightness });
   }
 
+  async setLight(lightPower: boolean, lightBrightness: number): Promise<void> {
+    await this.write({ lightPower, lightBrightness });
+  }
+
   /**
    * Optimistic local update, one `set()` call per datapoint. Rolled back on failure —
    * but only for keys this write still "owns" (nothing newer has touched them since):
@@ -202,8 +208,16 @@ export class FanStateManager {
       this.log.warn(`[${this.logLabel}] write failed:`, error instanceof Error ? error.message : error);
       throw error;
     }
-    this.recordSpeedStep(patch.speedStep);
-    this.notify(patch);
+    const unnotified: Partial<FanState> = {};
+    for (const key of Object.keys(patch) as (keyof FanState)[]) {
+      if (this.keyVersion[key] === version && this.notifiedVersion[key] !== version) {
+        (unnotified as Record<keyof FanState, unknown>)[key] = patch[key];
+      }
+    }
+    this.recordSpeedStep(unnotified.speedStep);
+    if (Object.keys(unnotified).length > 0) {
+      this.notify(unnotified);
+    }
   }
 
   /**
@@ -277,6 +291,11 @@ export class FanStateManager {
     }
     if (Object.keys(patch).length === 0) {
       return;
+    }
+    for (const key of Object.keys(patch) as (keyof FanState)[]) {
+      if (this.keyVersion[key] !== undefined && this.state[key] === patch[key]) {
+        this.notifiedVersion[key] = this.keyVersion[key];
+      }
     }
     Object.assign(this.state, patch);
     this.recordSpeedStep(patch.speedStep);

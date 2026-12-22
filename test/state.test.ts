@@ -128,4 +128,37 @@ describe('FanStateManager', () => {
 
     expect(connectSpy).not.toHaveBeenCalled();
   });
+
+  it('setLight writes lightPower and lightBrightness in one atomic transport write', async () => {
+    const { transport, manager } = makeManager();
+    await transport.connect();
+    const patches: unknown[] = [];
+    manager.onChange(patch => patches.push(patch));
+
+    await manager.setLight(true, 65);
+
+    expect(transport.writes).toEqual([{ [DP.lightPower]: true, [DP.lightBrightness]: 65 }]);
+    expect(manager.state.lightPower).toBe(true);
+    expect(manager.state.lightBrightness).toBe(65);
+    expect(patches).toEqual([{ lightPower: true, lightBrightness: 65 }]);
+  });
+
+  it('notifies listeners once per write even when transport echoes confirmed datapoints on set', async () => {
+    const transport = new FakeTuyaDevice({ echoOnSet: true });
+    await transport.connect();
+    const log = { debug: vi.fn(), warn: vi.fn() };
+    const manager = new FanStateManager({ name: 'Family Room Fan' }, transport, log);
+    const patches: unknown[] = [];
+    const remembered: number[] = [];
+    manager.onChange(patch => patches.push(patch));
+    manager.onSpeedStepRemembered(step => remembered.push(step));
+
+    await manager.setSpeedPercent(80);
+    expect(patches).toEqual([{ power: true, speedStep: 4 }]);
+    expect(remembered).toEqual([4]);
+
+    patches.length = 0;
+    await manager.setLight(true, 50);
+    expect(patches).toEqual([{ lightPower: true, lightBrightness: 50 }]);
+  });
 });

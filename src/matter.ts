@@ -10,10 +10,9 @@ type MatterAccessoryPart = NonNullable<MatterAccessory['parts']>[number];
 
 /**
  * Fallback Matter `FanControl.FanMode`/`FanModeSequence` enum values (see @matter/types),
- * used only when `matterApi.types` isn't available — e.g. in unit tests, where the mocked
- * `matterApi` provides just `deviceTypes`/`clusterNames`. On a real bridge, `matterApi.types`
- * is preferred (see `fanModeForStep`/`fanModeSequence` below) so this plugin tracks whatever
- * matter.js version Homebridge is running, rather than hardcoding numbers that could drift.
+ * used only when `matterApi.types` isn't available — e.g. in unit tests or minimal mocks.
+ * On a real bridge, `matterApi.types` is preferred so this plugin tracks whatever matter.js
+ * version Homebridge is running rather than hardcoding numbers that could drift.
  *
  * `OffLowMedHigh` is the only sequence used: these fans have 5 discrete speeds and no
  * auto/smart mode, so any `...Auto` sequence would misrepresent the device.
@@ -23,32 +22,6 @@ const FALLBACK_FAN_MODE_SEQUENCE_OFF_LOW_MED_HIGH = 0;
 
 const MATTER_MIN_LIGHT_LEVEL = 1;
 const MATTER_MAX_LIGHT_LEVEL = 254;
-
-/**
- * Matter requires `fanModeSequence` (conformance "M") — resolve it off `matterApi.types`
- * when exposed, else fall back to the spec value for `OffLowMedHigh`.
- */
-function fanModeSequence(matterApi: MatterAPI): number {
-  return matterApi.types?.FanControl?.FanModeSequence?.OffLowMedHigh ?? FALLBACK_FAN_MODE_SEQUENCE_OFF_LOW_MED_HIGH;
-}
-
-/**
- * Matter requires `fanMode` (conformance "M"). These fans have no auto mode, so it is
- * derived from the effective speed step: 0 → Off, 1-2 → Low, 3 → Medium, 4-5 → High.
- */
-function fanModeForStep(matterApi: MatterAPI, step: number): number {
-  const mode = matterApi.types?.FanControl?.FanMode ?? FALLBACK_FAN_MODE;
-  if (step <= 0) {
-    return mode.Off;
-  }
-  if (step <= 2) {
-    return mode.Low;
-  }
-  if (step === 3) {
-    return mode.Medium;
-  }
-  return mode.High;
-}
 
 /**
  * Convert a 0-100% brightness value to Matter's lighting `LevelControl` range (1-254).
@@ -76,25 +49,10 @@ export function matterLevelToPercent(level: number): number {
   return Math.round(((clamped - MATTER_MIN_LIGHT_LEVEL) / (MATTER_MAX_LIGHT_LEVEL - MATTER_MIN_LIGHT_LEVEL)) * 99) + 1;
 }
 
-export interface MatterFanCallbacks {
-  setPower(on: boolean): Promise<void>;
-  setPercent(percent: number): Promise<void>;
-  setSleepMode(sleep: boolean): Promise<void>;
-  setLightPower(on: boolean): Promise<void>;
-  setLightBrightness(percent: number): Promise<void>;
-}
-
-const noopCallbacks: MatterFanCallbacks = {
-  setPower: async () => {},
-  setPercent: async () => {},
-  setSleepMode: async () => {},
-  setLightPower: async () => {},
-  setLightBrightness: async () => {},
-};
-
 /**
- * Deterministic UUID for the Matter twin of a device. Seeded with a `matter:` prefix so
- * it can never collide with the HAP UUID, which Homebridge derives from the bare device id.
+ * Deterministic UUID for the Matter twin of a Fan (ADR-0001). Seeded with a `matter:`
+ * prefix so it can never collide with the HAP UUID, which Homebridge derives from the
+ * bare device id. Kept unchanged across Homebridge 2.x to preserve existing pairings.
  */
 export function matterUuid(deviceId: string): string {
   const hash = createHash('sha1').update(`matter:${deviceId}`).digest('hex');
@@ -102,159 +60,16 @@ export function matterUuid(deviceId: string): string {
 }
 
 /**
- * Convert a `FanState` snapshot into Matter's onOff + fanControl cluster attributes.
- * Uses `dps.ts`'s `stepToPercent` exclusively for the step-to-percent conversion — no new
- * speed arithmetic. Speed 0 is represented by power being off, matching the hardware.
- *
- * Matter's FanControl cluster has no rotation-direction attribute, so `direction` is not
- * represented here; it stays HAP-only (see README).
- */
-export function matterFanClusters(
-  matterApi: MatterAPI,
-  state: Readonly<FanState>,
-): { onOff: { onOff: boolean }; fanControl: Record<string, number> } {
-  const speedCurrent = state.power ? state.speedStep : 0;
-  const percentCurrent = state.power ? stepToPercent(state.speedStep) : 0;
-  return {
-    onOff: { onOff: state.power },
-    fanControl: {
-      fanMode: fanModeForStep(matterApi, speedCurrent),
-      fanModeSequence: fanModeSequence(matterApi),
-      percentCurrent,
-      percentSetting: percentCurrent,
-    },
-  };
-}
-
-export function matterLightClusters(
-  state: Readonly<FanState>,
-): { onOff: { onOff: boolean }; levelControl: { currentLevel: number; minLevel: number; maxLevel: number } } {
-  return {
-    onOff: { onOff: state.lightPower },
-    levelControl: {
-      currentLevel: percentToMatterLevel(state.lightBrightness),
-      minLevel: MATTER_MIN_LIGHT_LEVEL,
-      maxLevel: MATTER_MAX_LIGHT_LEVEL,
-    },
-  };
-}
-
-export function matterSleepClusters(state: Readonly<FanState>): { onOff: { onOff: boolean } } {
-  return {
-    onOff: { onOff: state.mode === MODE_SLEEP },
-  };
-}
-
-/**
- * Build the Matter accessory descriptor for one fan, wiring `handlers` to `callbacks` so
- * Matter controllers can drive the fan, optional dimmable light, and optional Sleep switch.
- * Pure otherwise: given the same state it always returns the same descriptor.
- */
-export function buildMatterAccessory(
-  matterApi: MatterAPI,
-  device: VentairDevice,
-  state: Readonly<FanState>,
-  callbacks: MatterFanCallbacks = noopCallbacks,
-): MatterAccessory {
-  const parts: MatterAccessoryPart[] = [];
-
-  if (device.hasLight && matterApi.deviceTypes.DimmableLight) {
-    parts.push({
-      id: 'light',
-      displayName: `${device.name} Light`,
-      deviceType: matterApi.deviceTypes.DimmableLight,
-      clusters: matterLightClusters(state),
-      handlers: {
-        onOff: {
-          on: () => callbacks.setLightPower(true),
-          off: () => callbacks.setLightPower(false),
-        },
-        levelControl: {
-          moveToLevel: ({ level }: { level: number }) => callbacks.setLightBrightness(matterLevelToPercent(level)),
-          moveToLevelWithOnOff: async ({ level }: { level: number }) => {
-            if (level <= MATTER_MIN_LIGHT_LEVEL) {
-              await callbacks.setLightPower(false);
-              return;
-            }
-            await callbacks.setLightBrightness(matterLevelToPercent(level));
-            await callbacks.setLightPower(true);
-          },
-        },
-      },
-    });
-  }
-
-  const switchDeviceType = matterApi.deviceTypes.OnOffSwitch ?? matterApi.deviceTypes.OnOffOutlet;
-  if (device.exposeModeSwitches && switchDeviceType) {
-    parts.push({
-      id: 'sleep',
-      displayName: `${device.name} Sleep`,
-      deviceType: switchDeviceType,
-      clusters: matterSleepClusters(state),
-      handlers: {
-        onOff: {
-          on: () => callbacks.setSleepMode(true),
-          off: () => callbacks.setSleepMode(false),
-        },
-      },
-    });
-  }
-
-  return {
-    UUID: matterUuid(device.id),
-    displayName: device.name,
-    deviceType: matterApi.deviceTypes.Fan,
-    manufacturer: 'Ventair',
-    model: 'Skyfan DC',
-    serialNumber: device.id,
-    firmwareRevision: PLUGIN_VERSION,
-    context: { device },
-    clusters: matterFanClusters(matterApi, state),
-    ...(parts.length > 0 ? { parts } : {}),
-    handlers: {
-      onOff: {
-        on: () => callbacks.setPower(true),
-        off: () => callbacks.setPower(false),
-      },
-      fanControl: {
-        percentSettingChange: ({ percentSetting }) => {
-          if (percentSetting !== null && percentSetting !== undefined) {
-            return callbacks.setPercent(percentSetting);
-          }
-          return undefined;
-        },
-        fanModeChange: ({ fanMode }) => {
-          const mode = matterApi.types?.FanControl?.FanMode ?? FALLBACK_FAN_MODE;
-          if (fanMode === mode.Off) {
-            return callbacks.setPower(false);
-          }
-          const step = fanMode === mode.Low ? 1 : fanMode === mode.Medium ? 3 : fanMode === mode.High ? 5 : undefined;
-          if (step === undefined) {
-            return callbacks.setPower(true);
-          }
-          return callbacks.setPercent(stepToPercent(step));
-        },
-      },
-    },
-  };
-}
-
-/**
- * Thin Matter protocol adapter for one ceiling fan. Consumes the shared `FanStateManager`
+ * Matter Protocol Adapter for one ceiling fan. Consumes the shared `FanStateManager`
  * rather than owning any state, versioning, or rollback logic of its own — eliminating the
  * duplicate optimistic-state path that previously caused HAP/Matter state divergence.
+ *
+ * Capabilities and device types follow ADR-0002: plain `Fan` (`onOff` + `fanControl`),
+ * optional composed `DimmableLight`, and optional composed `OnOffOutlet` Sleep part.
  */
 export class MatterFanBridge {
   readonly uuid: string;
   private detachState?: () => void;
-
-  private readonly callbacks: MatterFanCallbacks = {
-    setPower: on => this.runCommand(() => this.stateManager.setPower(on)),
-    setPercent: percent => this.runCommand(() => this.stateManager.setSpeedPercent(percent)),
-    setSleepMode: sleep => this.runCommand(() => this.stateManager.setSleepMode(sleep)),
-    setLightPower: on => this.runCommand(() => this.stateManager.setLightPower(on)),
-    setLightBrightness: percent => this.runCommand(() => this.stateManager.setLightBrightness(percent)),
-  };
 
   constructor(
     private readonly matterApi: MatterAPI,
@@ -265,13 +80,88 @@ export class MatterFanBridge {
     this.uuid = matterUuid(device.id);
   }
 
+  private get lightDeviceType() {
+    return this.device.hasLight ? this.matterApi.deviceTypes.DimmableLight : undefined;
+  }
+
+  private get sleepDeviceType() {
+    return this.device.exposeModeSwitches ? this.matterApi.deviceTypes.OnOffOutlet : undefined;
+  }
+
+  private get fanModeEnum() {
+    return this.matterApi.types?.FanControl?.FanMode ?? FALLBACK_FAN_MODE;
+  }
+
+  private get fanModeSequence(): number {
+    return this.matterApi.types?.FanControl?.FanModeSequence?.OffLowMedHigh ?? FALLBACK_FAN_MODE_SEQUENCE_OFF_LOW_MED_HIGH;
+  }
+
+  private get onOffCluster(): string {
+    return this.matterApi.clusterNames?.OnOff ?? 'onOff';
+  }
+
+  private get fanControlCluster(): string {
+    return this.matterApi.clusterNames?.FanControl ?? 'fanControl';
+  }
+
+  private get levelControlCluster(): string {
+    return this.matterApi.clusterNames?.LevelControl ?? 'levelControl';
+  }
+
+  private fanModeForStep(step: number): number {
+    const mode = this.fanModeEnum;
+    if (step <= 0) {
+      return mode.Off;
+    }
+    if (step <= 2) {
+      return mode.Low;
+    }
+    if (step === 3) {
+      return mode.Medium;
+    }
+    return mode.High;
+  }
+
+  private fanClusters(state: Readonly<FanState>): { onOff: { onOff: boolean }; fanControl: Record<string, number> } {
+    const speedCurrent = state.power ? state.speedStep : 0;
+    const percentCurrent = state.power ? stepToPercent(state.speedStep) : 0;
+    return {
+      onOff: { onOff: state.power },
+      fanControl: {
+        fanMode: this.fanModeForStep(speedCurrent),
+        fanModeSequence: this.fanModeSequence,
+        percentCurrent,
+        percentSetting: percentCurrent,
+      },
+    };
+  }
+
+  private lightClusters(
+    state: Readonly<FanState>,
+  ): { onOff: { onOff: boolean }; levelControl: { currentLevel: number; minLevel: number; maxLevel: number } } {
+    return {
+      onOff: { onOff: state.lightPower },
+      levelControl: {
+        currentLevel: percentToMatterLevel(state.lightBrightness),
+        minLevel: MATTER_MIN_LIGHT_LEVEL,
+        maxLevel: MATTER_MAX_LIGHT_LEVEL,
+      },
+    };
+  }
+
+  private sleepClusters(state: Readonly<FanState>): { onOff: { onOff: boolean } } {
+    return {
+      onOff: { onOff: state.mode === MODE_SLEEP },
+    };
+  }
+
   /** Subscribe to FanStateManager updates after Matter accessory registration resolves. */
   attach(): void {
     if (this.detachState) {
       return;
     }
-    this.detachState = this.stateManager.onChange(() => {
-      void this.pushState();
+    this.detachState = this.stateManager.onChange(patch => {
+      void this.pushState(patch);
     });
   }
 
@@ -283,58 +173,167 @@ export class MatterFanBridge {
 
   /** The descriptor to pass to `matterApi.registerPlatformAccessories`. */
   buildAccessory(): MatterAccessory {
-    return buildMatterAccessory(this.matterApi, this.device, this.stateManager.state, this.callbacks);
+    const state = this.stateManager.state;
+    const parts: MatterAccessoryPart[] = [];
+
+    if (this.lightDeviceType) {
+      parts.push({
+        id: 'light',
+        displayName: `${this.device.name} Light`,
+        deviceType: this.lightDeviceType,
+        clusters: this.lightClusters(state),
+        handlers: {
+          onOff: {
+            on: () => this.runCommand(() => this.stateManager.setLightPower(true)),
+            off: () => this.runCommand(() => this.stateManager.setLightPower(false)),
+          },
+          levelControl: {
+            moveToLevel: ({ level }: { level: number }) =>
+              this.runCommand(() => this.stateManager.setLightBrightness(matterLevelToPercent(level))),
+            moveToLevelWithOnOff: ({ level }: { level: number }) => {
+              if (level <= MATTER_MIN_LIGHT_LEVEL) {
+                return this.runCommand(() => this.stateManager.setLightPower(false));
+              }
+              return this.runCommand(() => this.stateManager.setLight(true, matterLevelToPercent(level)));
+            },
+          },
+        },
+      });
+    }
+
+    if (this.sleepDeviceType) {
+      parts.push({
+        id: 'sleep',
+        displayName: `${this.device.name} Sleep`,
+        deviceType: this.sleepDeviceType,
+        clusters: this.sleepClusters(state),
+        handlers: {
+          onOff: {
+            on: () => this.runCommand(() => this.stateManager.setSleepMode(true)),
+            off: () => this.runCommand(() => this.stateManager.setSleepMode(false)),
+          },
+        },
+      });
+    }
+
+    return {
+      UUID: this.uuid,
+      displayName: this.device.name,
+      deviceType: this.matterApi.deviceTypes.Fan,
+      manufacturer: 'Ventair',
+      model: 'Skyfan DC',
+      serialNumber: this.device.id,
+      firmwareRevision: PLUGIN_VERSION,
+      context: { device: this.device },
+      clusters: this.fanClusters(state),
+      ...(parts.length > 0 ? { parts } : {}),
+      handlers: {
+        onOff: {
+          on: () => this.runCommand(() => this.stateManager.setPower(true)),
+          off: () => this.runCommand(() => this.stateManager.setPower(false)),
+        },
+        fanControl: {
+          percentSettingChange: ({ percentSetting }) => {
+            if (percentSetting !== null && percentSetting !== undefined) {
+              return this.runCommand(() => this.stateManager.setSpeedPercent(percentSetting));
+            }
+            return undefined;
+          },
+          fanModeChange: ({ fanMode }) => {
+            const mode = this.fanModeEnum;
+            if (fanMode === mode.Off) {
+              return this.runCommand(() => this.stateManager.setPower(false));
+            }
+            const step = fanMode === mode.Low ? 1 : fanMode === mode.Medium ? 3 : fanMode === mode.High ? 5 : undefined;
+            if (step === undefined) {
+              return this.runCommand(() => this.stateManager.setPower(true));
+            }
+            return this.runCommand(() => this.stateManager.setSpeedPercent(stepToPercent(step)));
+          },
+        },
+      },
+    };
+  }
+
+  private toMatterError(error: unknown): Error {
+    const status = this.matterApi.status;
+    if (status?.isMatterProtocolError?.(error)) {
+      return error;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (!this.stateManager.connected && status?.InvalidInState) {
+      return new status.InvalidInState(message);
+    }
+    if (status?.Failure) {
+      return new status.Failure(message);
+    }
+    return error instanceof Error ? error : new Error(message);
   }
 
   private async runCommand(action: () => Promise<void>): Promise<void> {
+    if (!this.stateManager.connected) {
+      const message = `[${this.device.name}] fan is disconnected`;
+      const StatusError = this.matterApi.status?.InvalidInState ?? this.matterApi.status?.Failure;
+      throw StatusError ? new StatusError(message) : new Error(message);
+    }
     try {
       await action();
     } catch (error) {
-      await this.pushState();
-      throw error;
+      throw this.toMatterError(error);
     }
-    await this.pushState();
   }
 
-  async pushState(): Promise<void> {
+  async pushState(patch?: Partial<FanState>): Promise<void> {
     const state = this.stateManager.state;
-    const { onOff, fanControl } = matterFanClusters(this.matterApi, state);
-    const onOffCluster = this.matterApi.clusterNames?.OnOff ?? 'onOff';
-    const fanControlCluster = this.matterApi.clusterNames?.FanControl ?? 'fanControl';
-    const levelControlCluster = this.matterApi.clusterNames?.LevelControl ?? 'levelControl';
+    const updates: { label: string; promise: Promise<void> }[] = [];
 
-    const updates: { label: string; promise: Promise<void> }[] = [
-      {
-        label: 'onOff',
-        promise: this.matterApi.updateAccessoryState(this.uuid, onOffCluster, onOff),
-      },
-      {
-        label: 'fanControl',
-        promise: this.matterApi.updateAccessoryState(this.uuid, fanControlCluster, fanControl),
-      },
-    ];
-
-    if (this.device.hasLight && this.matterApi.deviceTypes.DimmableLight) {
-      const light = matterLightClusters(state);
+    if (!patch || patch.power !== undefined || patch.speedStep !== undefined) {
+      // Always push onOff and fanControl together (ADR-0002): Home Assistant treats
+      // OnOff === false as mains-off even when FanControl reports a non-zero speed,
+      // and Alexa/Google rely on synchronized power and speed clusters.
+      const { onOff, fanControl } = this.fanClusters(state);
       updates.push(
         {
-          label: 'light.onOff',
-          promise: this.matterApi.updateAccessoryState(this.uuid, onOffCluster, light.onOff, 'light'),
+          label: 'onOff',
+          promise: this.matterApi.updateAccessoryState(this.uuid, this.onOffCluster, onOff),
         },
         {
-          label: 'light.levelControl',
-          promise: this.matterApi.updateAccessoryState(this.uuid, levelControlCluster, light.levelControl, 'light'),
+          label: 'fanControl',
+          promise: this.matterApi.updateAccessoryState(this.uuid, this.fanControlCluster, fanControl),
         },
       );
     }
 
-    const switchDeviceType = this.matterApi.deviceTypes.OnOffSwitch ?? this.matterApi.deviceTypes.OnOffOutlet;
-    if (this.device.exposeModeSwitches && switchDeviceType) {
-      const sleep = matterSleepClusters(state);
+    if (this.lightDeviceType) {
+      const pushLightPower = !patch || patch.lightPower !== undefined;
+      const pushLightBrightness = !patch || patch.lightBrightness !== undefined;
+      if (pushLightPower || pushLightBrightness) {
+        const light = this.lightClusters(state);
+        if (pushLightPower) {
+          updates.push({
+            label: 'light.onOff',
+            promise: this.matterApi.updateAccessoryState(this.uuid, this.onOffCluster, light.onOff, 'light'),
+          });
+        }
+        if (pushLightBrightness) {
+          updates.push({
+            label: 'light.levelControl',
+            promise: this.matterApi.updateAccessoryState(this.uuid, this.levelControlCluster, light.levelControl, 'light'),
+          });
+        }
+      }
+    }
+
+    if (this.sleepDeviceType && (!patch || patch.mode !== undefined)) {
+      const sleep = this.sleepClusters(state);
       updates.push({
         label: 'sleep.onOff',
-        promise: this.matterApi.updateAccessoryState(this.uuid, onOffCluster, sleep.onOff, 'sleep'),
+        promise: this.matterApi.updateAccessoryState(this.uuid, this.onOffCluster, sleep.onOff, 'sleep'),
       });
+    }
+
+    if (updates.length === 0) {
+      return;
     }
 
     const results = await Promise.allSettled(updates.map(u => u.promise));

@@ -49,18 +49,33 @@ To find a device ID and local key by hand, see
 
 ## Matter support
 
-On Homebridge 2.x, when Matter is enabled on the main Homebridge bridge or on this plugin's child bridge, each configured fan is registered over Matter alongside HomeKit using a single shared state manager.
+On Homebridge 2.x, when Matter is enabled on the main Homebridge bridge or on this plugin's child bridge, each configured fan is registered over Matter alongside HomeKit using a single shared state manager. On Homebridge 2.6+, you can also run a **Matter-only child bridge** (with HAP disabled) if you only want to expose your fans over Matter.
 
-- **How to enable:** Enable Matter on the Homebridge bridge or child bridge settings in the Homebridge UI, then pair the Matter bridge with your Matter controller (Apple Home, Google Home, Amazon Alexa, SmartThings, or Home Assistant) using its separate Matter setup code / QR code.
+- **How to enable:** Enable Matter on the Homebridge bridge or child bridge settings in the Homebridge UI, then pair the Matter bridge with your Matter controller (Apple Home, Home Assistant, Google Home, Amazon Alexa, or Samsung SmartThings) using its separate Matter setup code / QR code.
 - **No plugin configuration needed:** No per-device Matter toggle is required in the plugin config — Matter exposure follows the Homebridge bridge's Matter setting automatically.
 - **Device type mappings:**
-  - Fan → Matter `Fan` (`FanControl` + `OnOff` clusters, mapping the 5 speed steps to 20/40/60/80/100% and `Off`/`Low`/`Medium`/`High` fan modes)
+  - Fan → Matter `Fan` (`FanControl` + synchronized `OnOff` clusters, mapping the 5 speed steps to 20/40/60/80/100% and `Off`/`Low`/`Medium`/`High` fan modes)
   - Optional Light (`hasLight`) → Composed Matter `DimmableLight` child endpoint (`OnOff` + `LevelControl` clusters)
-  - Optional Sleep switch (`exposeModeSwitches`) → Composed Matter `OnOffSwitch` child endpoint (`OnOff` cluster; on writes `Sleep`, off writes `Normal`)
+  - Optional Sleep toggle (`exposeModeSwitches`) → Composed Matter `OnOffOutlet` child endpoint (native `OnOff` server cluster; on writes `Sleep`, off writes `Normal`)
 - **Known Matter limitations:**
-  - **Rotation direction:** Matter's `FanControl` cluster as exposed by Homebridge does not carry a forward/reverse rotation direction attribute, so direction remains HomeKit-only.
-  - **Sleep switch and `eco` mode:** As in HomeKit, the optional mode switch covers `Sleep` and `Normal` only; a fan placed into `eco` mode from the Smart Life app shows the Sleep switch off, and toggling it off writes `Normal`.
+  - **Rotation direction:** Homebridge's `FanControl` server does not expose a forward/reverse rotation direction handler yet, so direction remains HomeKit-only.
+  - **Sleep toggle and `eco` mode:** As in HomeKit, the optional Sleep toggle covers `Sleep` and `Normal` only; a fan placed into `eco` mode from the Smart Life app shows Sleep off, and toggling it off writes `Normal`.
   - **Light brightness:** Light support and its brightness scale remain [untested on hardware](#light-support); brightness values (0–100%) are mapped linearly to Matter's `LevelControl` lighting range (1–254).
+
+### Home Assistant & Multi-Controller Matter
+
+Because Homebridge exposes each fan as a standard Matter bridged accessory, you can control the same fans simultaneously from **Home Assistant**, **Apple Home**, **Amazon Alexa**, **Google Home**, and **Samsung SmartThings** using Matter multi-admin:
+
+1. **Enable Matter in Homebridge:** Turn on Matter on your main Homebridge bridge or create a dedicated child bridge for `homebridge-ventair-ceiling-fan` (on Homebridge 2.6+, you can disable HAP on that child bridge to run Matter-only for Home Assistant).
+2. **Commission into your first controller:** Copy the Matter setup code or scan the QR code shown in the Homebridge UI from your primary controller:
+   - **Home Assistant:** Go to **Settings → Devices & services → Add integration → Add Matter device**, choose **No, it's new** (or **Yes. It's already in use** when sharing from another controller), and enter the setup code.
+   - **Apple Home / Google Home / Amazon Alexa / Samsung SmartThings:** Add a Matter accessory in the app and scan or paste the setup code.
+3. **Share with additional controllers (Multi-Admin):** Once commissioned into one controller, use that controller's **Turn On Pairing Mode / Share Device** action (or Homebridge's Matter pairing window) to generate a temporary setup code and commission the bridge into any additional controllers. All paired controllers stay synchronized in real time through the plugin's single shared state manager.
+4. **Entity mappings across controllers:**
+   - **Home Assistant:** Each fan appears as a native `fan.*` entity (power, 20–100% speed percentage, and `Low`/`Medium`/`High` modes; `OnOff` and `FanControl` stay synchronized so Home Assistant never reports a running fan as mains-off), an optional `light.*` dimmable entity (`hasLight`), and an optional `switch.*` entity for Sleep (`exposeModeSwitches`, exposed via `OnOffOutlet`).
+   - **Apple Home, Amazon Alexa, Google Home, and SmartThings:** Each fan appears as a fan control with power, speed percentage, and `Off`/`Low`/`Medium`/`High` presets, plus optional dimmable light and Sleep outlet/switch controls when enabled.
+
+> **Do not run `tuya-local` / `localtuya` alongside this plugin.** Ventair Skyfan DC fans accept only **one local Tuya LAN session at a time**. Running Home Assistant's `tuya-local`, `localtuya`, or another local Tuya plugin against the same fans will fight Homebridge for the socket and cause intermittent disconnects. Instead, let Homebridge own the single local Tuya connection and bridge the fans into Home Assistant (and any other controllers) over Matter.
 
 ## Light support
 

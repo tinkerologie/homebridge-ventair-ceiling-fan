@@ -10,7 +10,9 @@ import type {
 } from 'homebridge';
 
 import { CeilingFanAccessory } from './accessory.js';
-import { configuredDeviceIds, parseDevices, type VentairDevice } from './config.js';
+import { parsePlatformConfig, type VentairDevice } from './config.js';
+import { percentToStep } from './dps.js';
+import { sanitizeLogLabel } from './log.js';
 import { MatterFanBridge, matterUuid } from './matter.js';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 import { FanStateManager } from './state.js';
@@ -27,7 +29,9 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
   private readonly devices: VentairDevice[];
   /** IDs from the RAW config — see `removeStaleAccessories`. */
   private readonly configuredIds: string[];
-  private readonly transports: TuyapiDevice[] = [];
+  private readonly stateManagers: FanStateManager[] = [];
+  private readonly hapAccessories: CeilingFanAccessory[] = [];
+  private readonly matterBridges: MatterFanBridge[] = [];
 
   constructor(
     public readonly log: Logging,
@@ -36,8 +40,9 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
   ) {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
-    this.devices = parseDevices(config as { devices?: unknown }, log);
-    this.configuredIds = configuredDeviceIds(config as { devices?: unknown });
+    const { devices, configuredIds } = parsePlatformConfig(config as { devices?: unknown }, log);
+    this.devices = devices;
+    this.configuredIds = configuredIds;
 
     this.log.debug('Finished initializing platform:', this.config.name);
 
@@ -56,37 +61,69 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
   }
 
   private shutdown(): void {
-    for (const transport of this.transports) {
+    for (const accessory of this.hapAccessories) {
       try {
-        transport.disconnect();
+        accessory.detach();
       } catch (error) {
-        this.log.debug('Transport disconnect failed during shutdown:', error instanceof Error ? error.message : error);
+        this.log.debug('HAP accessory detach failed during shutdown:', error instanceof Error ? error.message : error);
       }
     }
-    this.transports.length = 0;
+    this.hapAccessories.length = 0;
+
+    for (const bridge of this.matterBridges) {
+      try {
+        bridge.detach();
+      } catch (error) {
+        this.log.debug('Matter bridge detach failed during shutdown:', error instanceof Error ? error.message : error);
+      }
+    }
+    this.matterBridges.length = 0;
+
+    for (const manager of this.stateManagers) {
+      try {
+        manager.stop();
+      } catch (error) {
+        this.log.debug('Fan state manager stop failed during shutdown:', error instanceof Error ? error.message : error);
+      }
+    }
+    this.stateManagers.length = 0;
   }
 
   configureAccessory(accessory: PlatformAccessory): void {
-    this.log.info('Loading accessory from cache:', accessory.displayName);
+    this.log.info('Loading accessory from cache:', sanitizeLogLabel(accessory.displayName));
     this.accessories.set(accessory.UUID, accessory);
   }
 
   configureMatterAccessory(accessory: MatterAccessory): void {
-    this.log.info('Loading Matter accessory from cache:', accessory.displayName);
+    this.log.info('Loading Matter accessory from cache:', sanitizeLogLabel(accessory.displayName));
     this.matterAccessories.set(accessory.UUID, accessory);
   }
 
-  private isMatterEnabled(): boolean {
-    return Boolean(this.api.isMatterEnabled?.() && this.api.matter);
+  private isHapBridgedEnabled(): boolean {
+    return this.api.isHapEnabled?.() !== false && !this.api.isHapExternalsOnly?.();
+  }
+
+  private isMatterBridgedEnabled(): boolean {
+    return Boolean(this.api.isMatterEnabled?.() && !this.api.isMatterExternalsOnly?.() && this.api.matter);
   }
 
   async discoverDevices(): Promise<void> {
+    const hapActive = this.isHapBridgedEnabled();
+    const matterActive = this.isMatterBridgedEnabled();
+
+    if (!hapActive && !matterActive) {
+      this.log.warn(
+        'Both HAP and Matter bridged accessories are disabled on this bridge; skipping fan setup and Tuya LAN connections.',
+      );
+      return;
+    }
+
     // No discovery/connection attempt when nothing is configured, but stale cleanup
     // below must still run — otherwise clearing `devices` leaves dead tiles in HomeKit
     // forever.
     if (this.devices.length > 0) {
       // A discovery failure must not abort setup for devices with a static `ip` — same
-      // per-device containment policy as parseDevices() and the setupDevice() try/catch below.
+      // per-device containment policy as parsePlatformConfig() and the setupDevice() try/catch below.
       let addresses: Map<string, DiscoveredDevice>;
       try {
         addresses = await this.resolveAddresses();
@@ -97,22 +134,35 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
 
       for (const device of this.devices) {
         const uuid = this.api.hap.uuid.generate(device.id);
-        // One bad fan must cost one fan, not the bridge — same philosophy as parseDevices.
+        // One bad fan must cost one fan, not the bridge — same philosophy as parsePlatformConfig.
         // uuid is still recorded below even on failure, so a transient setup error doesn't
         // also make removeStaleAccessories() delete the accessory from the Home app.
         try {
-          await this.setupDevice(device, uuid, addresses);
+          await this.setupDevice(device, uuid, addresses, hapActive, matterActive);
         } catch (error) {
-          this.log.error(`Setup failed for "${device.name}":`, error instanceof Error ? error.message : error);
+          this.log.error(
+            `Setup failed for "${sanitizeLogLabel(device.name)}":`,
+            error instanceof Error ? error.message : error,
+          );
         }
       }
     }
 
-    this.removeStaleAccessories();
-    await this.removeStaleMatterAccessories();
+    if (hapActive) {
+      this.removeStaleAccessories();
+    }
+    if (matterActive) {
+      await this.removeStaleMatterAccessories();
+    }
   }
 
-  private async setupDevice(device: VentairDevice, uuid: string, addresses: Map<string, DiscoveredDevice>): Promise<void> {
+  private async setupDevice(
+    device: VentairDevice,
+    uuid: string,
+    addresses: Map<string, DiscoveredDevice>,
+    hapActive: boolean,
+    matterActive: boolean,
+  ): Promise<void> {
     const found = addresses.get(device.id);
     const ip = device.ip ?? found?.ip;
     // An explicitly configured version is the user's override and always wins. Otherwise
@@ -120,42 +170,83 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
     // connects, which silently defeated the automatic discovery this plugin advertises.
     const version = device.version ?? found?.version ?? '3.3';
 
+    const safeName = sanitizeLogLabel(device.name);
+
     if (!ip) {
       // Not fatal: tuyapi's own find() retries in the background.
-      this.log.warn(`Could not discover an address for "${device.name}"; it will keep retrying.`);
+      this.log.warn(`Could not discover an address for "${safeName}"; it will keep retrying.`);
     }
 
     const transport = new TuyapiDevice({ id: device.id, key: device.key, version, ip, label: device.name }, this.log);
     const stateManager = new FanStateManager(device, transport, this.log);
 
-    try {
-      const existing = this.accessories.get(uuid);
-      if (existing) {
-        this.log.info('Restoring accessory from cache:', existing.displayName);
-        existing.context.device = device;
-        new CeilingFanAccessory(this, existing, device, transport, stateManager);
-      } else {
-        this.log.info('Adding new ceiling fan:', device.name);
-        const accessory = new this.api.platformAccessory(device.name, uuid, this.api.hap.Categories.FAN);
-        accessory.context.device = device;
-        new CeilingFanAccessory(this, accessory, device, transport, stateManager);
-        this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
-      }
+    let hapReady = false;
+    let matterReady = false;
+    let hapAccessory: CeilingFanAccessory | undefined;
 
-      if (this.isMatterEnabled()) {
-        await this.registerMatter(device, stateManager);
+    if (hapActive) {
+      try {
+        const existing = this.accessories.get(uuid);
+        if (existing) {
+          this.log.info('Restoring accessory from cache:', sanitizeLogLabel(existing.displayName));
+          existing.context.device = device;
+          hapAccessory = new CeilingFanAccessory(this, existing, device, stateManager);
+        } else {
+          this.log.info('Adding new ceiling fan:', safeName);
+          const accessory = new this.api.platformAccessory(device.name, uuid, this.api.hap.Categories.FAN);
+          accessory.context.device = device;
+          hapAccessory = new CeilingFanAccessory(this, accessory, device, stateManager);
+          this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+          this.accessories.set(uuid, accessory);
+        }
+        this.hapAccessories.push(hapAccessory);
+        hapReady = true;
+      } catch (error) {
+        hapAccessory?.detach();
+        if (!matterActive) {
+          stateManager.stop();
+          throw error;
+        }
+        this.log.error(`HAP setup failed for "${safeName}":`, error instanceof Error ? error.message : error);
       }
-    } catch (error) {
-      transport.disconnect();
-      throw error;
     }
 
-    this.transports.push(transport);
+    if (matterActive) {
+      try {
+        if (!hapReady) {
+          this.seedRememberedSpeedFromMatterCache(device.id, stateManager);
+        }
+        await this.registerMatter(device, stateManager);
+        matterReady = true;
+      } catch (error) {
+        this.log.error(`Matter setup failed for "${safeName}":`, error instanceof Error ? error.message : error);
+      }
+    }
+
+    if (!hapReady && !matterReady) {
+      stateManager.stop();
+      return;
+    }
+
+    stateManager.start();
+    this.stateManagers.push(stateManager);
+  }
+
+  /**
+   * When HAP is disabled (Matter-only bridge), seed Remembered Speed from the restored
+   * cached Matter fanControl percentage setting instead of introducing extra disk state.
+   */
+  private seedRememberedSpeedFromMatterCache(deviceId: string, stateManager: FanStateManager): void {
+    const cached = this.matterAccessories.get(matterUuid(deviceId));
+    const percentSetting = cached?.clusters?.fanControl?.percentSetting;
+    if (typeof percentSetting === 'number' && Number.isFinite(percentSetting) && percentSetting > 0) {
+      stateManager.seedSpeedStep(percentToStep(percentSetting));
+    }
   }
 
   /**
    * Register the Matter representation of a fan when Matter is enabled on the bridge.
-   * Both `isMatterEnabled()` and optional chaining guard `api.matter` access.
+   * Both `isMatterBridgedEnabled()` and optional chaining guard `api.matter` access.
    *
    * Always (re)registers even when `configureMatterAccessory` already restored this UUID
    * from disk cache: cached Matter accessories carry no command `handlers` functions, so
@@ -163,16 +254,18 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
    * endpoint in place while preserving cached cluster state.
    */
   private async registerMatter(device: VentairDevice, stateManager: FanStateManager): Promise<void> {
-    if (!this.isMatterEnabled() || !this.api.matter) {
+    if (!this.isMatterBridgedEnabled() || !this.api.matter) {
       return;
     }
 
     const bridge = new MatterFanBridge(this.api.matter, device, stateManager, this.log);
     const accessory = bridge.buildAccessory();
 
-    this.log.info('Registering Matter fan:', device.name);
+    this.log.info('Registering Matter fan:', sanitizeLogLabel(device.name));
     await this.api.matter.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
     this.matterAccessories.set(bridge.uuid, accessory);
+    bridge.attach();
+    this.matterBridges.push(bridge);
   }
 
   /** Only run discovery if at least one device is missing an explicit address. */
@@ -189,53 +282,47 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
   }
 
   /**
-   * Accessories dropped from config were previously left registered forever,
-   * leaving dead tiles in the Home app.
+   * Find and evict cached accessories whose UUID is no longer backed by any raw
+   * configured device ID.
    *
-   * Keyed off the RAW configured IDs, never the parsed ones: `parseDevices` drops an
-   * entry that fails validation, so keying off it meant one mistyped key didn't just
-   * disable a fan — it unregistered it, discarding its room, scenes and automations
-   * with no way for the plugin to put them back. An invalid entry is skipped from setup
-   * but keeps its accessory; only an ID genuinely gone from config is removed.
+   * Keyed off the RAW configured IDs, never the parsed ones: `parsePlatformConfig` drops
+   * an entry that fails validation, so keying off `devices` would unregister a Fan over a
+   * mistyped key, discarding its room, scenes and automations irreversibly. Shared by both
+   * HAP and Matter stale-accessory cleanup so neither transport can drift from this rule.
    */
-  private removeStaleAccessories(): void {
-    const desired = new Set(this.configuredIds.map(id => this.api.hap.uuid.generate(id)));
-    const stale = [...this.accessories.entries()]
-      .filter(([uuid]) => !desired.has(uuid))
-      .map(([, accessory]) => accessory);
+  private extractStaleAccessories<T extends { UUID: string; displayName: string }>(
+    cache: Map<string, T>,
+    toUuid: (deviceId: string) => string,
+    label: string,
+  ): T[] {
+    const desired = new Set(this.configuredIds.map(toUuid));
+    const stale: T[] = [];
 
-    if (stale.length === 0) {
-      return;
+    for (const [uuid, accessory] of cache) {
+      if (!desired.has(uuid)) {
+        this.log.info(`Removing ${label} no longer in config:`, sanitizeLogLabel(accessory.displayName));
+        cache.delete(uuid);
+        stale.push(accessory);
+      }
     }
 
-    for (const accessory of stale) {
-      this.log.info('Removing accessory no longer in config:', accessory.displayName);
-      this.accessories.delete(accessory.UUID);
-    }
-    this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale);
+    return stale;
   }
 
-  /**
-   * Same as `removeStaleAccessories`, for cached Matter accessories whose device IDs
-   * were genuinely removed from `config.devices`. Keyed off `configuredIds` so a
-   * validation error or a transient setup failure never destroys a cached Matter endpoint.
-   */
+  private removeStaleAccessories(): void {
+    const stale = this.extractStaleAccessories(this.accessories, id => this.api.hap.uuid.generate(id), 'accessory');
+    if (stale.length > 0) {
+      this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale);
+    }
+  }
+
   private async removeStaleMatterAccessories(): Promise<void> {
-    if (!this.isMatterEnabled() || !this.api.matter) {
+    if (!this.isMatterBridgedEnabled() || !this.api.matter) {
       return;
     }
-    const desired = new Set(this.configuredIds.map(id => matterUuid(id)));
-    const stale = [...this.matterAccessories.entries()]
-      .filter(([uuid]) => !desired.has(uuid))
-      .map(([, accessory]) => accessory);
-
+    const stale = this.extractStaleAccessories(this.matterAccessories, matterUuid, 'Matter accessory');
     if (stale.length === 0) {
       return;
-    }
-
-    for (const accessory of stale) {
-      this.log.info('Removing Matter accessory no longer in config:', accessory.displayName);
-      this.matterAccessories.delete(accessory.UUID);
     }
     try {
       await this.api.matter.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale);

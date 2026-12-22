@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-22
+
+### Added
+
+- Custom UI Advanced settings now expose the optional Tuya protocol version selector (`Auto`, `3.1`–`3.5`) alongside Pinned IP, closing schema drift with `config.schema.json` and `DeviceSchema` (#81).
+- Independent Homebridge 2.6 HAP and Matter bridged transport gating (`isHapEnabled`, `isHapExternalsOnly`, `isMatterEnabled`, and `isMatterExternalsOnly`, guarded with optional chaining for Homebridge 1.8–2.4 compatibility), enabling Matter-only bridges (such as dedicated Home Assistant child bridges) without creating unused HAP accessories, skipping Tuya LAN sessions with a single warning when neither transport publishes bridged accessories, and seeding Remembered Speed from the cached Matter `fanControl.percentSetting` in Matter-only mode (#77).
+
+### Changed
+
+- Extracted the custom Homebridge UI client script from `homebridge-ui/public/index.html` into a zero-build browser ESM module (`homebridge-ui/public/app.js`) linted by ESLint with browser globals and imported directly in Vitest (removing the brace-slicing `new Function` test harness and `setBusy.depth` workaround), exposed an injectable `registerRoutes(server, deps)` seam on `homebridge-ui/server.js` reusing canonical `DEVICE_ID_RE` validation for `/keys`, and aligned `homebridge-ui/server.d.ts` with actual return shapes (#81).
+- Deepened `MatterFanBridge` for Homebridge 2.6 and multi-controller Matter ecosystems (Home Assistant, Apple Home, Amazon Alexa, Google Home, and Samsung SmartThings): removed shallow `MatterFanCallbacks`, `noopCallbacks`, and standalone `buildMatterAccessory` exports; centralized capability and enum resolution; filtered Matter state pushes to only clusters affected by each `FanState` patch (skipping HAP-only rotation direction updates, eliminating duplicate multi-push bursts per command including confirmed-write echoes, and always pushing Fan `onOff` and `fanControl` together on power or Speed Step changes); performed `moveToLevelWithOnOff` brightness + power-on atomically via `FanStateManager.setLight()` (turning off at minimum level); and mapped disconnected/failed Matter commands to Homebridge `api.matter.status` protocol errors (`InvalidInState` when disconnected, `Failure` on write errors, with safe fallback when `api.matter.status` is absent) while preserving the existing SHA-1 `matterUuid()` derivation unchanged (#78).
+- **Breaking (Matter Sleep tile):** Switched the optional Matter Sleep composed part from `OnOffSwitch` (client-cluster light switch) to `OnOffOutlet` (controllable outlet with a native `OnOff` server cluster) for Matter specification compliance and Home Assistant / multi-controller compatibility. Homebridge 2.6 automatically re-registers the changed part shape on upgrade; existing Matter controllers may need the Sleep tile reassigned to its room or automations (#78).
+- Consolidated shared domain rules and helpers: atomic platform config parsing (`parsePlatformConfig`) exporting the canonical `DEVICE_ID_RE` reused by `TuyaCloud`, exported `PERCENT_PER_STEP` and defaulted datapoint brightness-scale options in `src/dps.ts`, centralized `DEVICE_MANUFACTURER`/`DEVICE_MODEL` metadata in `src/settings.ts` for both HAP and Matter adapters, shared `sanitizeLogLabel` across platform, `FanStateManager`, `MatterFanBridge`, and `TuyapiDevice`, unified HAP/Matter stale-accessory diffing, and tightened `FanStateManager` method signatures (#79).
+- Made `FanStateManager` the single owner of each fan's Tuya transport startup (`start`) and shutdown (`stop`, including listener detachment), removing direct transport coupling and deferred microtask startup from `CeilingFanAccessory` and removing the microtask yield workaround from `FanStateManager.setPower` (#77).
+- Upgraded the development and typecheck baseline to Homebridge 2.6 while preserving Homebridge 1.8.x and 2.x runtime compatibility, ensured the plugin entrypoint uses type-only Homebridge imports with zero runtime package imports at startup, and removed the `FakeTuyaDevice` test double from the published package output (#76).
+
+### Documentation
+
+- Added a **Home Assistant & Multi-Controller Matter** commissioning guide to `README.md` covering Home Assistant, Apple Home, Amazon Alexa, Google Home, and Samsung SmartThings, multi-admin sharing, entity mappings, `OnOffOutlet` Sleep exposure, and the single-LAN-session warning against running `tuya-local` simultaneously (#78).
+
+### Fixed
+
+- Hardened dual-transport and custom UI edge cases: re-applied still-owned unnotified keys in `FanStateManager` when a non-matching inbound datapoint arrives before a readback-confirmed write resolves (preventing HAP/Matter state divergence), detached `CeilingFanAccessory` listeners on failed HAP registration and bridge shutdown, validated UDP broadcast `ip`/`version` and `/discover` array responses before persisting discovered fans in the custom UI, and ignored non-finite Matter `percentSetting`/`level` inputs (#75).
+- Custom UI now validates pinned IPv4 addresses strictly before saving (blocking invalid values with inline accessible error feedback and a toast while allowing empty input to clear back to auto-discovery) and corrects the empty-state copy so it no longer claims a manual-add form exists below (#81).
+- Isolated Matter registration failures from HAP so a transient Matter registration error never disconnects or disables an active HAP fan, attached `MatterFanBridge` state subscriptions only after Matter registration resolves (detaching cleanly on shutdown), and recorded newly registered HAP accessories in the platform cache map (#77).
+- Preserved user-applied `ConfiguredName` values in Apple Home across Homebridge restarts by seeding `ConfiguredName` only when absent or blank (#77).
+
 ## [2.2.0] - 2026-12-01
 
 ### Added

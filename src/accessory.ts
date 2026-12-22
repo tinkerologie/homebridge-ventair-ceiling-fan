@@ -1,45 +1,53 @@
-import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
+import type { API, Characteristic, CharacteristicValue, HAP, Logging, PlatformAccessory, Service } from 'homebridge';
 
 import type { VentairDevice } from './config.js';
-import { type FanState, MODE_SLEEP, stepToPercent } from './dps.js';
-import type { HomebridgeVentairCeilingFan } from './platform.js';
-import { PLUGIN_VERSION } from './settings.js';
-import { FanStateManager } from './state.js';
-import type { TuyaDevice } from './tuya/device.js';
+import { type FanState, MODE_SLEEP, PERCENT_PER_STEP, stepToPercent } from './dps.js';
+import { DEVICE_MANUFACTURER, DEVICE_MODEL, PLUGIN_VERSION } from './settings.js';
+import type { FanStateManager } from './state.js';
+
+export interface CeilingFanPlatform {
+  readonly Service: typeof Service;
+  readonly Characteristic: typeof Characteristic;
+  readonly log: Pick<Logging, 'debug' | 'warn'>;
+  readonly api: {
+    readonly hap: Pick<HAP, 'HapStatusError' | 'HAPStatus'>;
+    readonly updatePlatformAccessories?: API['updatePlatformAccessories'];
+  };
+}
 
 export class CeilingFanAccessory {
   private readonly fan: Service;
   private readonly light?: Service;
   private sleepSwitch?: Service;
+  private detachState?: () => void;
+  private detachSpeedStep?: () => void;
 
   constructor(
-    private readonly platform: HomebridgeVentairCeilingFan,
+    private readonly platform: CeilingFanPlatform,
     private readonly accessory: PlatformAccessory,
     private readonly device: VentairDevice,
-    private readonly transport: TuyaDevice,
-    private readonly stateManager: FanStateManager = new FanStateManager(device, transport, platform.log),
+    private readonly stateManager: FanStateManager,
   ) {
     const { Characteristic, Service: S } = this.platform;
 
     this.stateManager.seedSpeedStep(this.accessory.context.lastSpeedStep);
-    this.stateManager.onSpeedStepRemembered(step => this.rememberSpeedStep(step));
 
     this.accessory.getService(S.AccessoryInformation)
-      ?.setCharacteristic(Characteristic.Manufacturer, 'Ventair')
-      .setCharacteristic(Characteristic.Model, 'Skyfan DC')
+      ?.setCharacteristic(Characteristic.Manufacturer, DEVICE_MANUFACTURER)
+      .setCharacteristic(Characteristic.Model, DEVICE_MODEL)
       .setCharacteristic(Characteristic.SerialNumber, device.id)
       .setCharacteristic(Characteristic.FirmwareRevision, PLUGIN_VERSION);
 
     this.fan = this.accessory.getService(S.Fanv2) ?? this.accessory.addService(S.Fanv2);
     this.fan.setCharacteristic(Characteristic.Name, device.name);
-    this.fan.setCharacteristic(Characteristic.ConfiguredName, device.name);
+    this.seedConfiguredName(this.fan, device.name);
 
     this.fan.getCharacteristic(Characteristic.Active)
       .onSet(v => this.setActive(v))
       .onGet(() => this.read(() => (this.stateManager.state.power ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE)));
 
     this.fan.getCharacteristic(Characteristic.RotationSpeed)
-      .setProps({ minValue: 0, maxValue: 100, minStep: 20 })
+      .setProps({ minValue: 0, maxValue: 100, minStep: PERCENT_PER_STEP })
       .onSet(v => this.setSpeed(v))
       .onGet(() => this.read(() => this.displayedSpeedPercent()));
 
@@ -55,7 +63,7 @@ export class CeilingFanAccessory {
       const lightName = `${device.name} Light`;
       this.light = this.accessory.getService(S.Lightbulb) ?? this.accessory.addService(S.Lightbulb, lightName);
       this.light.setCharacteristic(Characteristic.Name, lightName);
-      this.light.setCharacteristic(Characteristic.ConfiguredName, lightName);
+      this.seedConfiguredName(this.light, lightName);
 
       this.light.getCharacteristic(Characteristic.On)
         .onSet(v => this.runWrite(() => this.stateManager.setLightPower(v as boolean)))
@@ -80,7 +88,7 @@ export class CeilingFanAccessory {
     // adds a second one alongside it forever. Reconciling the whole set on every
     // launch — preferring a subtyped match, otherwise adopting the legacy one,
     // and removing any others — is idempotent and self-heals that state.
-    const cachedSwitches = this.accessory.services.filter(s => s.UUID === this.accessory.getService(S.Switch)?.UUID);
+    const cachedSwitches = this.accessory.services.filter(s => s.UUID === S.Switch.UUID);
 
     if (device.exposeModeSwitches) {
       // One switch, covering Sleep only: on writes Sleep, off writes Normal.
@@ -104,7 +112,7 @@ export class CeilingFanAccessory {
         }
       }
       this.sleepSwitch.setCharacteristic(Characteristic.Name, label);
-      this.sleepSwitch.setCharacteristic(Characteristic.ConfiguredName, `${device.name} Sleep`);
+      this.seedConfiguredName(this.sleepSwitch, `${device.name} Sleep`);
       this.sleepSwitch.getCharacteristic(Characteristic.On)
         // runWrite() delegates to FanStateManager.setSleepMode(), which rolls back and
         // rethrows on failure — syncModeSwitch() runs via the stateManager onChange listener
@@ -121,11 +129,31 @@ export class CeilingFanAccessory {
       }
     }
 
-    this.stateManager.onChange(patch => this.pushToCharacteristics(patch));
+    this.detachSpeedStep = this.stateManager.onSpeedStepRemembered(step => this.rememberSpeedStep(step));
+    this.detachState = this.stateManager.onChange(patch => this.pushToCharacteristics(patch));
+  }
 
-    // Deferred a tick: kicks off the real connection without racing synchronous
-    // readers of `transport.connected` that run right after construction.
-    queueMicrotask(() => void this.transport.connect());
+  /** Unsubscribe from FanStateManager updates on setup rollback or shutdown. */
+  detach(): void {
+    this.detachState?.();
+    this.detachState = undefined;
+    this.detachSpeedStep?.();
+    this.detachSpeedStep = undefined;
+  }
+
+  /**
+   * Seed `ConfiguredName` only when absent or blank so user-applied names in Apple Home
+   * survive Homebridge restarts.
+   */
+  private seedConfiguredName(service: Service, name: string): void {
+    const { ConfiguredName } = this.platform.Characteristic;
+    const existing = service.testCharacteristic(ConfiguredName)
+      ? service.getCharacteristic(ConfiguredName).value
+      : undefined;
+    if (typeof existing === 'string' && existing.length > 0) {
+      return;
+    }
+    service.setCharacteristic(ConfiguredName, name);
   }
 
   /** HomeKit should show "No Response" rather than a stale value we can't vouch for. */

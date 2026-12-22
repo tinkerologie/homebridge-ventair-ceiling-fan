@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns';
 import https from 'node:https';
+import { DEVICE_ID_RE } from '../config.js';
 
 export const TUYA_REGIONS = {
   eu: 'openapi.tuyaeu.com',
@@ -20,14 +21,6 @@ export interface CloudDevice {
 }
 
 const EMPTY_BODY_HASH = crypto.createHash('sha256').update('').digest('hex');
-
-// Device IDs arrive from UDP broadcasts sent by ANY device on the LAN, and this ID is
-// interpolated into a Tuya API path that gets signed with the user's own credentials.
-// A hostile LAN device broadcasting a crafted gwId must not turn into an arbitrary
-// authenticated Tuya API call. Real Tuya device IDs are 16-26 alphanumeric characters —
-// NOT hex; codetheweb/tuyapi#481 reports ids containing letters past 'f'. Anchored and
-// alphanumeric-only is still enough to reject traversal and query-injection payloads.
-const DEVICE_ID_RE = /^[A-Za-z0-9]{16,26}$/;
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024; // 1 MiB — Tuya device responses are <4 KiB
@@ -292,6 +285,8 @@ export class TuyaCloud {
   }
 
   async getDevice(id: string): Promise<CloudDevice> {
+    // Device IDs arrive from UDP broadcasts sent by ANY device on the LAN and are
+    // interpolated into a signed Tuya API path — reuse the canonical alphanumeric guard.
     if (!DEVICE_ID_RE.test(id)) {
       throw new Error(`Invalid Tuya device ID: "${id}"`);
     }

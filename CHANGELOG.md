@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Consolidated shared domain rules and helpers: atomic platform config parsing (`parsePlatformConfig`) exporting the canonical `DEVICE_ID_RE` reused by `TuyaCloud`, exported `PERCENT_PER_STEP` and defaulted datapoint brightness-scale options in `src/dps.ts`, centralized `DEVICE_MANUFACTURER`/`DEVICE_MODEL` metadata in `src/settings.ts` for both HAP and Matter adapters, shared `sanitizeLogLabel` across platform, `FanStateManager`, `MatterFanBridge`, and `TuyapiDevice`, unified HAP/Matter stale-accessory diffing, and tightened `FanStateManager` method signatures (#79).
 - Made `FanStateManager` the single owner of each fan's Tuya transport startup (`start`) and shutdown (`stop`, including listener detachment), removing direct transport coupling and deferred microtask startup from `CeilingFanAccessory` and removing the microtask yield workaround from `FanStateManager.setPower` (#77).
 - Upgraded the development and typecheck baseline to Homebridge 2.6 while preserving Homebridge 1.8.x and 2.x runtime compatibility, ensured the plugin entrypoint uses type-only Homebridge imports with zero runtime package imports at startup, and removed the `FakeTuyaDevice` test double from the published package output (#76).
 

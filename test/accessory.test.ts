@@ -376,6 +376,8 @@ describe('accessory information', () => {
     attachAccessory(platform, fixture, device, transport);
 
     const info = fixture.getService(host.Service.AccessoryInformation)!;
+    expect(info.getCharacteristic(host.Characteristic.Manufacturer).value).toBe('Ventair');
+    expect(info.getCharacteristic(host.Characteristic.Model).value).toBe('Skyfan DC');
     expect(info.getCharacteristic(host.Characteristic.FirmwareRevision).value).toBe(pkg.version);
   });
 

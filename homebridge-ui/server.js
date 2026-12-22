@@ -1,13 +1,17 @@
 import process from 'node:process';
 import { HomebridgePluginUiServer, RequestError } from '@homebridge/plugin-ui-utils';
+import { DEVICE_ID_RE } from '../dist/config.js';
 import { discover } from '../dist/tuya/discovery.js';
 import { TUYA_REGIONS, TuyaCloud } from '../dist/tuya/cloud.js';
+
+// A single broadcast interval can miss a fan; 28s gives multiple announcement
+// cycles a chance without making the user wait too long for feedback.
+export const DISCOVER_TIMEOUT_MS = 28_000;
 
 /**
  * Validates the `/keys` request payload's shape BEFORE a `TuyaCloud` instance is ever
  * constructed (which starts signing/authenticating requests) — a malformed request must
- * never reach the network layer at all. Pulled out of the handler for the same reason as
- * `fetchKeys` above: testable without booting the IPC-bound `HomebridgePluginUiServer`.
+ * never reach the network layer at all.
  * Throws `RequestError`; returns nothing on success.
  */
 export function validateKeysRequest(body) {
@@ -21,8 +25,8 @@ export function validateKeysRequest(body) {
   if (typeof secret !== 'string' || !secret) {
     throw new RequestError('secret must be a non-empty string');
   }
-  if (!Array.isArray(ids) || ids.length === 0 || !ids.every(id => typeof id === 'string' && id.length > 0)) {
-    throw new RequestError('ids must be a non-empty array of non-empty strings');
+  if (!Array.isArray(ids) || ids.length === 0 || !ids.every(id => typeof id === 'string' && DEVICE_ID_RE.test(id))) {
+    throw new RequestError('ids must be a non-empty array of valid Tuya device IDs');
   }
   // The region picks the Tuya data centre the credentials are signed against, so it must
   // be one of the four the UI offers — never whatever string the client happened to send.
@@ -35,30 +39,30 @@ export function validateKeysRequest(body) {
 }
 
 /**
- * The `/keys` handler body, extracted so it is reachable from tests (see `fetchKeys`) and
- * so validation runs on the RAW request payload. Destructuring in the handler's parameter
- * list used to throw a raw TypeError on a null/non-object body — before `validateKeysRequest`
- * could run — which is exactly the case the validator exists for.
+ * The `/keys` handler body, extracted so validation runs on the RAW request payload and
+ * cloud construction can be injected in tests without booting the IPC server.
+ * Destructuring in the handler's parameter list used to throw a raw TypeError on a
+ * null/non-object body — before `validateKeysRequest` could run — which is exactly the
+ * case the validator exists for.
  */
-export async function handleKeysRequest(body) {
+export async function handleKeysRequest(body, deps = {}) {
   validateKeysRequest(body);
+  const CloudClass = deps.TuyaCloud ?? TuyaCloud;
   let cloud;
   try {
-    cloud = new TuyaCloud(body.clientId, body.secret, body.region ?? 'eu');
+    cloud = new CloudClass(body.clientId, body.secret, body.region ?? 'eu');
     await cloud.authenticate();
   } catch (error) {
-    throw new RequestError('Could not fetch keys', { message: error.message });
+    throw new RequestError('Could not fetch keys', { message: error?.message || 'Unknown error' });
   }
   return fetchKeys(cloud, body.ids);
 }
 
 /**
- * Pulled out of the `/keys` handler so it can be unit tested without booting the
- * IPC-bound `HomebridgePluginUiServer` (its constructor calls `process.exit(1)`
- * outside a child process).
+ * Fetches per-fan local keys from an authenticated cloud client.
  *
- * One bad device (rate limit, removed from the account, transient network error)
- * must cost one device, not the whole batch — same skip-bad-device policy as
+ * One bad fan (rate limit, removed from the account, transient network error)
+ * must cost one fan, not the whole batch — same skip-bad-device policy as
  * parsePlatformConfig() and platform.ts's per-device setup. `error.message` here is always
  * TuyaCloud's own thrown message (Tuya's body.msg / a network-class description) —
  * never the raw error object — so the Access ID/Secret can never leak into it.
@@ -80,23 +84,32 @@ export async function fetchKeys(cloud, ids) {
   return { devices, failed };
 }
 
+/**
+ * Registers all custom UI routes on `server`. Exposed as a standalone seam so tests can
+ * exercise `/discover` and `/keys` (including validation and `RequestError` wrapping)
+ * directly without booting the IPC-bound `HomebridgePluginUiServer` (whose constructor
+ * calls `process.exit(1)` outside a child process).
+ */
+export function registerRoutes(server, deps = {}) {
+  const discoverFn = deps.discover ?? discover;
+  const CloudClass = deps.TuyaCloud ?? TuyaCloud;
+
+  server.onRequest('/discover', async () => {
+    try {
+      return await discoverFn(DISCOVER_TIMEOUT_MS);
+    } catch (error) {
+      throw new RequestError('Discovery failed', { message: error?.message || 'Unknown error' });
+    }
+  });
+
+  // Credentials arrive per-request and are never stored anywhere.
+  server.onRequest('/keys', body => handleKeysRequest(body, { TuyaCloud: CloudClass }));
+}
+
 class VentairUiServer extends HomebridgePluginUiServer {
   constructor() {
     super();
-
-    // A single broadcast interval can miss a device; 28s gives multiple announcement
-    // cycles a chance without making the user wait too long for feedback.
-    this.onRequest('/discover', async () => {
-      try {
-        return await discover(28_000);
-      } catch (error) {
-        throw new RequestError('Discovery failed', { message: error.message });
-      }
-    });
-
-    // Credentials arrive per-request and are never stored anywhere.
-    this.onRequest('/keys', body => handleKeysRequest(body));
-
+    registerRoutes(this);
     this.ready();
   }
 }

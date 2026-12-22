@@ -3,7 +3,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default [
-  { ignores: ['dist/**', 'node_modules/**', 'scripts/**', 'homebridge-ui/public/**', '.remember/**'] },
+  { ignores: ['dist/**', 'node_modules/**', 'scripts/**', '.remember/**'] },
   pluginJs.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -14,6 +14,17 @@ export default [
     languageOptions: {
       sourceType: 'module',
       globals: globals.node,
+    },
+  },
+  {
+    // Zero-build browser ESM loaded directly by homebridge-ui/public/index.html.
+    files: ['homebridge-ui/public/**/*.js'],
+    languageOptions: {
+      sourceType: 'module',
+      globals: {
+        ...globals.browser,
+        homebridge: 'readonly',
+      },
     },
   },
 ];

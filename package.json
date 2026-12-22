@@ -2,7 +2,7 @@
   "private": false,
   "displayName": "Ventair Skyfan DC",
   "name": "homebridge-ventair-ceiling-fan",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "type": "module",
   "main": "dist/index.js",
   "description": "A Homebridge plugin for Ventair Skyfan DC ceiling fan",

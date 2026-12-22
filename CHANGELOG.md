@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-22
+
 ### Added
 
 - Custom UI Advanced settings now expose the optional Tuya protocol version selector (`Auto`, `3.1`–`3.5`) alongside Pinned IP, closing schema drift with `config.schema.json` and `DeviceSchema` (#81).
@@ -15,7 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Extracted the custom Homebridge UI client script from `homebridge-ui/public/index.html` into a zero-build browser ESM module (`homebridge-ui/public/app.js`) linted by ESLint with browser globals and imported directly in Vitest (removing the brace-slicing `new Function` test harness and `setBusy.depth` workaround), exposed an injectable `registerRoutes(server, deps)` seam on `homebridge-ui/server.js` reusing canonical `DEVICE_ID_RE` validation for `/keys`, and aligned `homebridge-ui/server.d.ts` with actual return shapes (#81).
-
 - Deepened `MatterFanBridge` for Homebridge 2.6 and multi-controller Matter ecosystems (Home Assistant, Apple Home, Amazon Alexa, Google Home, and Samsung SmartThings): removed shallow `MatterFanCallbacks`, `noopCallbacks`, and standalone `buildMatterAccessory` exports; centralized capability and enum resolution; filtered Matter state pushes to only clusters affected by each `FanState` patch (skipping HAP-only rotation direction updates, eliminating duplicate multi-push bursts per command including confirmed-write echoes, and always pushing Fan `onOff` and `fanControl` together on power or Speed Step changes); performed `moveToLevelWithOnOff` brightness + power-on atomically via `FanStateManager.setLight()` (turning off at minimum level); and mapped disconnected/failed Matter commands to Homebridge `api.matter.status` protocol errors (`InvalidInState` when disconnected, `Failure` on write errors, with safe fallback when `api.matter.status` is absent) while preserving the existing SHA-1 `matterUuid()` derivation unchanged (#78).
 - **Breaking (Matter Sleep tile):** Switched the optional Matter Sleep composed part from `OnOffSwitch` (client-cluster light switch) to `OnOffOutlet` (controllable outlet with a native `OnOff` server cluster) for Matter specification compliance and Home Assistant / multi-controller compatibility. Homebridge 2.6 automatically re-registers the changed part shape on upgrade; existing Matter controllers may need the Sleep tile reassigned to its room or automations (#78).
 - Consolidated shared domain rules and helpers: atomic platform config parsing (`parsePlatformConfig`) exporting the canonical `DEVICE_ID_RE` reused by `TuyaCloud`, exported `PERCENT_PER_STEP` and defaulted datapoint brightness-scale options in `src/dps.ts`, centralized `DEVICE_MANUFACTURER`/`DEVICE_MODEL` metadata in `src/settings.ts` for both HAP and Matter adapters, shared `sanitizeLogLabel` across platform, `FanStateManager`, `MatterFanBridge`, and `TuyapiDevice`, unified HAP/Matter stale-accessory diffing, and tightened `FanStateManager` method signatures (#79).

@@ -11,7 +11,9 @@ vi.mock('../src/tuya/discovery.js', () => ({
 // internals — mocking this out decouples the two, which is also what let one throwing
 // accessory be simulated below without needing real HAP service internals.
 vi.mock('../src/accessory.js', () => ({
-  CeilingFanAccessory: vi.fn(),
+  CeilingFanAccessory: vi.fn(function () {
+    return { detach: vi.fn() };
+  }),
 }));
 
 // Transport construction is what carries the resolved protocol version — mocked with a
@@ -568,5 +570,62 @@ describe('Homebridge 2.6 transport gating and Matter-only mode', () => {
     await registered.handlers?.onOff?.on?.({}, host.matterContext);
     expect(transport.state[DP.power]).toBe(true);
     expect(transport.state[DP.speed]).toBe(1);
+  });
+
+  it('detaches the failed HAP accessory when registerPlatformAccessories throws while Matter succeeds', async () => {
+    const host = createHomebridgeHost({ hapEnabled: true, matterEnabled: true });
+    const tuyapiMock = vi.mocked(TuyapiDevice);
+    tuyapiMock.mockClear();
+
+    const { CeilingFanAccessory: RealCeilingFanAccessory } = await vi.importActual<typeof import('../src/accessory.js')>(
+      '../src/accessory.js',
+    );
+    vi.mocked(CeilingFanAccessory).mockImplementationOnce(function (...args) {
+      return new RealCeilingFanAccessory(...args);
+    });
+    host.api.registerPlatformAccessories.mockImplementationOnce(() => {
+      throw new Error('HAP registration failed');
+    });
+
+    const platform = new HomebridgeVentairCeilingFan(
+      host.log,
+      { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] },
+      host.api,
+    );
+    await platform.discoverDevices();
+
+    expect(host.log.error).toHaveBeenCalledWith(expect.stringContaining('HAP setup failed'), 'HAP registration failed');
+    const registeredMatter = host.registeredMatterAccessories.get(matterUuid(device.id))!;
+    expect(registeredMatter).toBeDefined();
+
+    const transport = tuyapiMock.mock.results[0].value as FakeTuyaDevice;
+    await vi.waitFor(() => expect(transport.connected).toBe(true));
+
+    host.api.updatePlatformAccessories.mockClear();
+    await registeredMatter.handlers?.fanControl?.percentSettingChange?.(
+      { percentSetting: 80, oldPercentSetting: 0 },
+      host.matterContext,
+    );
+
+    expect(transport.state[DP.speed]).toBe(4);
+    expect(host.api.updatePlatformAccessories).not.toHaveBeenCalled();
+  });
+
+  it('detaches active HAP accessories on shutdown', async () => {
+    const host = createHomebridgeHost({ hapEnabled: true, matterEnabled: false });
+    const detachSpy = vi.fn();
+    vi.mocked(CeilingFanAccessory).mockImplementationOnce(function () {
+      return { detach: detachSpy } as unknown as InstanceType<typeof CeilingFanAccessory>;
+    });
+
+    const platform = new HomebridgeVentairCeilingFan(
+      host.log,
+      { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] },
+      host.api,
+    );
+    await platform.discoverDevices();
+
+    host.emit('shutdown');
+    expect(detachSpy).toHaveBeenCalledTimes(1);
   });
 });

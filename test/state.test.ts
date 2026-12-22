@@ -469,4 +469,65 @@ describe('FanStateManager', () => {
     expect(manager.state.speedStep).toBe(4);
     expect(patches).toEqual([]);
   });
+
+  it('re-applies still-owned unnotified keys to state before notifying when a non-matching inbound DP lands mid-write', async () => {
+    const { transport, manager } = makeManager();
+    await transport.connect();
+
+    let resolveWrite!: () => void;
+    vi.spyOn(transport, 'set').mockImplementationOnce(
+      () => new Promise<void>(resolve => {
+        resolveWrite = resolve;
+      }),
+    );
+
+    const observations: Array<{ patch: Partial<typeof manager.state>; stateLightPower: boolean }> = [];
+    manager.onChange((patch, state) => {
+      observations.push({ patch: { ...patch }, stateLightPower: state.lightPower });
+    });
+
+    // Write sets optimistic lightPower = true (version 1) and waits for readback confirmation (no echo).
+    const writePromise = manager.setLightPower(true);
+
+    // Before readback resolves, a stale/non-matching inbound DP overwrites state.lightPower to false.
+    transport.emitDps({ [DP.lightPower]: false });
+    expect(manager.state.lightPower).toBe(false);
+    observations.length = 0;
+
+    // Transport write resolves via readback poll: state AND patch must both report lightPower = true.
+    resolveWrite();
+    await writePromise;
+
+    expect(manager.state.lightPower).toBe(true);
+    expect(observations).toEqual([{ patch: { lightPower: true }, stateLightPower: true }]);
+  });
+
+  it('does not stomp a newer concurrent write when an older write resolves after a non-matching inbound DP', async () => {
+    const { transport, manager } = makeManager();
+    await transport.connect();
+
+    let resolveOlder!: () => void;
+    vi.spyOn(transport, 'set').mockImplementationOnce(
+      () => new Promise<void>(resolve => {
+        resolveOlder = resolve;
+      }),
+    );
+
+    // Older write claims lightPower = true (version 1).
+    const olderPromise = manager.setLightPower(true);
+    // Stale inbound DP arrives.
+    transport.emitDps({ [DP.lightPower]: false });
+    // Newer write claims lightPower = false (version 2) and completes first.
+    await manager.setLightPower(false);
+
+    const patches: unknown[] = [];
+    manager.onChange(patch => patches.push(patch));
+
+    // Older write resolves late: must not overwrite version 2's lightPower = false or notify.
+    resolveOlder();
+    await olderPromise;
+
+    expect(manager.state.lightPower).toBe(false);
+    expect(patches).toEqual([]);
+  });
 });

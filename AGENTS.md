@@ -48,7 +48,7 @@ into HomeKit.
 - `src/index.ts` — registers the platform with Homebridge.
 - `src/settings.ts` — `PLATFORM_NAME` (must match `pluginAlias` in `config.schema.json`) and `PLUGIN_NAME` (must match `name` in `package.json`).
 - `src/config.ts` — Zod schema for the platform config. A bad device entry costs that one fan, never the bridge, and **never** unregisters an accessory (that would irreversibly discard its rooms, scenes and automations).
-- `src/platform.ts` — reads `config.devices[]`, generates a HAP UUID from the Tuya device id, and constructs one `FanStateManager`, `CeilingFanAccessory`, and (when `api.isMatterEnabled()` is true) `MatterFanBridge` per device.
+- `src/platform.ts` — reads `config.devices[]`, gates bridged HAP (`isHapEnabled` / `isHapExternalsOnly`) and bridged Matter (`isMatterEnabled` / `isMatterExternalsOnly`) independently (with optional chaining for Homebridge 1.8–2.4 compatibility), generates a HAP UUID from the Tuya device id, and constructs one `FanStateManager` plus `CeilingFanAccessory` and/or `MatterFanBridge` per device as enabled.
 - `src/dps.ts` — the datapoint ↔ `FanState` translation, both directions. The only place DP numbers appear.
 - `src/state.ts` — `FanStateManager`, the single source of truth for `FanState`, per-key optimistic-write versioning, `lastConfirmed`, and version-gated rollback shared by HAP and Matter.
 - `src/accessory.ts` — HomeKit services and characteristic handlers consuming `FanStateManager`.
@@ -56,7 +56,7 @@ into HomeKit.
 - `src/tuya/tuyapi.ts` — the transport: one `TuyAPI` connection per accessory, the reconnect supervisor, and the write/readback path. **Do not touch `verifyWrite`, `awaitEcho`, `writeOnce`, the echo-suppression window or the reconnect supervisor** without live-hardware verification; that code was tuned against real fans.
 - `src/tuya/discovery.ts` — UDP broadcast discovery (ports 6666/6667, published AES-ECB key).
 - `src/tuya/cloud.ts` — Tuya Cloud API client used only to fetch local keys, including the IPv4-preferring agent + alternate-family retry for tuya/tuya-homebridge#412.
-- `homebridge-ui/` — the custom Homebridge UI: `server.js` (plain ESM JS, `/discover` and `/keys`) and `public/index.html` (one self-contained page, no build step).
+- `homebridge-ui/` — the custom Homebridge UI: `server.js` (plain ESM JS, `/discover` and `/keys` via injectable `registerRoutes`) and `public/index.html` + `public/app.js` (zero-build browser ESM page and controller).
 
 ### Tuya DPS Mapping
 
@@ -109,9 +109,9 @@ Life app still reaches HomeKit.
 ### Config
 
 `config.schema.json` drives the standard Homebridge form; `homebridge-ui/public/index.html`
-drives the custom one. Adding a per-device option means touching the schema, the Zod schema
-in `src/config.ts`, the custom UI, and the accessory — and keeping the wording consistent
-across all of them.
+and `homebridge-ui/public/app.js` drive the custom one. Adding a per-device option means
+touching the schema, the Zod schema in `src/config.ts`, the custom UI, and the protocol
+adapters — and keeping the wording consistent across all of them.
 
 ## Boundaries and Safety Constraints
 

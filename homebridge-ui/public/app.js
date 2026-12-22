@@ -314,15 +314,20 @@ export function createUiController(homebridge, document, options = {}) {
       type: 'button',
       class: 'btn btn-sm btn-outline-primary',
       onclick: async () => {
-        platform.devices.push({
+        const entry = {
           id,
           name: `Fan ${id.slice(-4)}`,
           key: '',
-          ip: info.ip,
-          version: info.version,
           hasLight: false,
           exposeModeSwitches: false,
-        });
+        };
+        if (isValidIpv4(info.ip)) {
+          entry.ip = info.ip;
+        }
+        if (PROTOCOL_VERSIONS.includes(info.version)) {
+          entry.version = info.version;
+        }
+        platform.devices.push(entry);
         await persist(`Added fan ${id.slice(-4)}`);
         renderAll();
       },
@@ -372,7 +377,8 @@ export function createUiController(homebridge, document, options = {}) {
       status.textContent = 'Scanning, this takes about 30 seconds...';
     }
     try {
-      const found = await homebridge.request('/discover');
+      const response = await homebridge.request('/discover');
+      const found = Array.isArray(response) ? response : [];
       // Merge, never replace — a fan missed by this scan stays known from a
       // previous one, and a configured fan missed here is never dropped.
       // A zero-result scan does not record itself at all so an earlier scan's

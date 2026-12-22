@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded the development and typecheck baseline to Homebridge 2.6 while preserving Homebridge 1.8.x and 2.x runtime compatibility, ensured the plugin entrypoint uses type-only Homebridge imports with zero runtime package imports at startup, and removed the `FakeTuyaDevice` test double from the published package output (#76).
+
 ## [2.2.0] - 2026-12-01
 
 ### Added

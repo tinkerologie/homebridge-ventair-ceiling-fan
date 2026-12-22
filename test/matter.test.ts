@@ -11,32 +11,13 @@ import {
   percentToMatterLevel,
 } from '../src/matter.js';
 import { FanStateManager } from '../src/state.js';
-import { FakeTuyaDevice } from '../src/tuya/device.js';
-
-function fakeMatterApi() {
-  return {
-    deviceTypes: {
-      Fan: { name: 'Fan', code: 0x002b },
-      DimmableLight: { name: 'DimmableLight', code: 0x0101 },
-      OnOffSwitch: { name: 'OnOffSwitch', code: 0x0103 },
-      OnOffOutlet: { name: 'OnOffOutlet', code: 0x010a },
-    },
-    clusterNames: {
-      OnOff: 'onOff',
-      FanControl: 'fanControl',
-      LevelControl: 'levelControl',
-    },
-    types: {
-      FanControl: {
-        FanMode: { Off: 0, Low: 1, Medium: 2, High: 3, On: 4, Auto: 5, Smart: 6 },
-        FanModeSequence: { OffLowMedHigh: 0, OffLowHigh: 1, OffLowMedHighAuto: 2 },
-      },
-    },
-    updateAccessoryState: vi.fn().mockResolvedValue(undefined),
-    registerPlatformAccessories: vi.fn().mockResolvedValue(undefined),
-    unregisterPlatformAccessories: vi.fn().mockResolvedValue(undefined),
-  };
-}
+import {
+  createFakeMatterApi,
+  createHomebridgeHost,
+  createMatterHandlerContext,
+  createTestLogger,
+  FakeTuyaDevice,
+} from './helpers/index.js';
 
 const baseDevice: VentairDevice = {
   id: 'a'.repeat(20),
@@ -75,8 +56,8 @@ describe('Matter descriptor and level conversion', () => {
   });
 
   it('builds a Fan accessory with no parts when hasLight and exposeModeSwitches are false', () => {
-    const api = fakeMatterApi();
-    const acc = buildMatterAccessory(api as never, baseDevice, { ...defaultState, power: true, speedStep: 3 });
+    const api = createFakeMatterApi();
+    const acc = buildMatterAccessory(api, baseDevice, { ...defaultState, power: true, speedStep: 3 });
 
     expect(acc.UUID).toBe(matterUuid(baseDevice.id));
     expect(acc.deviceType).toBe(api.deviceTypes.Fan);
@@ -93,9 +74,9 @@ describe('Matter descriptor and level conversion', () => {
   });
 
   it('includes composed DimmableLight and Sleep OnOffSwitch parts when enabled', () => {
-    const api = fakeMatterApi();
+    const api = createFakeMatterApi();
     const acc = buildMatterAccessory(
-      api as never,
+      api,
       { ...baseDevice, hasLight: true, exposeModeSwitches: true },
       { ...defaultState, mode: MODE_SLEEP, lightPower: true, lightBrightness: 100 },
     );
@@ -118,16 +99,16 @@ describe('Matter descriptor and level conversion', () => {
 });
 
 describe('MatterFanBridge and shared FanStateManager', () => {
-  const ctx = {} as never;
+  const ctx = createMatterHandlerContext();
 
   it('routes fan, light, and sleep commands through FanStateManager and pushes state to Matter', async () => {
-    const api = fakeMatterApi();
+    const api = createFakeMatterApi();
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    const log = { debug: vi.fn(), warn: vi.fn() };
+    const log = createTestLogger();
     const device = { ...baseDevice, hasLight: true, exposeModeSwitches: true };
     const stateManager = new FanStateManager(device, transport, log);
-    const bridge = new MatterFanBridge(api as never, device, stateManager, log);
+    const bridge = new MatterFanBridge(api, device, stateManager, log);
     const acc = bridge.buildAccessory();
 
     await acc.handlers?.fanControl?.percentSettingChange?.({ percentSetting: 80, oldPercentSetting: 0 }, ctx);
@@ -139,7 +120,10 @@ describe('MatterFanBridge and shared FanStateManager', () => {
       expect.objectContaining({ fanMode: 3, percentCurrent: 80, percentSetting: 80 }),
     );
 
-    await acc.handlers?.fanControl?.fanModeChange?.({ fanMode: 1 as never, oldFanMode: 3 as never }, ctx);
+    await acc.handlers?.fanControl?.fanModeChange?.({
+      fanMode: api.types.FanControl.FanMode.Low,
+      oldFanMode: api.types.FanControl.FanMode.High,
+    }, ctx);
     expect(transport.state[DP.speed]).toBe(1);
 
     const lightPart = acc.parts?.find(p => p.id === 'light');
@@ -152,13 +136,28 @@ describe('MatterFanBridge and shared FanStateManager', () => {
       'light',
     );
 
-    await lightPart?.handlers?.levelControl?.moveToLevel?.({ level: 254 } as never, ctx);
+    await lightPart?.handlers?.levelControl?.moveToLevel?.({
+      level: 254,
+      transitionTime: null,
+      optionsMask: {},
+      optionsOverride: {},
+    }, ctx);
     expect(transport.state[DP.lightBrightness]).toBe(100);
 
-    await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.({ level: 1 } as never, ctx);
+    await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.({
+      level: 1,
+      transitionTime: null,
+      optionsMask: {},
+      optionsOverride: {},
+    }, ctx);
     expect(transport.state[DP.lightPower]).toBe(false);
 
-    await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.({ level: percentToMatterLevel(50) } as never, ctx);
+    await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.({
+      level: percentToMatterLevel(50),
+      transitionTime: null,
+      optionsMask: {},
+      optionsOverride: {},
+    }, ctx);
     expect(transport.state[DP.lightBrightness]).toBe(50);
     expect(transport.state[DP.lightPower]).toBe(true);
 
@@ -174,12 +173,12 @@ describe('MatterFanBridge and shared FanStateManager', () => {
   });
 
   it('rolls back optimistic state, pushes the reconciled state to Matter, and rethrows when a Matter write fails', async () => {
-    const api = fakeMatterApi();
+    const api = createFakeMatterApi();
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    const log = { debug: vi.fn(), warn: vi.fn() };
+    const log = createTestLogger();
     const stateManager = new FanStateManager(baseDevice, transport, log);
-    const bridge = new MatterFanBridge(api as never, baseDevice, stateManager, log);
+    const bridge = new MatterFanBridge(api, baseDevice, stateManager, log);
     const acc = bridge.buildAccessory();
 
     transport.emitDps({ [DP.power]: false, [DP.speed]: 2 });
@@ -197,62 +196,29 @@ describe('MatterFanBridge and shared FanStateManager', () => {
   });
 
   it('keeps HAP and Matter in lockstep through a single FanStateManager with no state divergence', async () => {
-    const api = fakeMatterApi();
+    const host = createHomebridgeHost({ matterEnabled: true });
+    const matter = host.matter!;
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
-    const hapHandlers = new Map<string, { onSet?: (v: unknown) => Promise<void>; onGet?: () => unknown }>();
-    const fanService = {
-      UUID: 'Fanv2',
-      setCharacteristic: vi.fn().mockReturnThis(),
-      getCharacteristic: (c: string) => {
-        const entry = hapHandlers.get(c) ?? {};
-        hapHandlers.set(c, entry);
-        const chain = {
-          onSet(fn: (v: unknown) => Promise<void>) { entry.onSet = fn; return chain; },
-          onGet(fn: () => unknown) { entry.onGet = fn; return chain; },
-          setProps() { return chain; },
-        };
-        return chain;
-      },
-      updateCharacteristic: vi.fn(),
-    };
-    const hapAccessory = {
-      context: {},
-      services: [fanService],
-      getService: (t: string) => (t === 'Fanv2' ? fanService : undefined),
-      addService: () => fanService,
-      removeService: vi.fn(),
-    };
-    const platform = {
-      log,
-      Service: { AccessoryInformation: 'Info', Fanv2: 'Fanv2', Lightbulb: 'Lightbulb', Switch: 'Switch' },
-      Characteristic: {
-        Manufacturer: 'Manufacturer', Model: 'Model', Name: 'Name', ConfiguredName: 'ConfiguredName',
-        SerialNumber: 'SerialNumber', FirmwareRevision: 'FirmwareRevision',
-        Active: Object.assign('Active', { ACTIVE: 1, INACTIVE: 0 }),
-        RotationSpeed: 'RotationSpeed',
-        RotationDirection: Object.assign('RotationDirection', { CLOCKWISE: 0, COUNTER_CLOCKWISE: 1 }),
-        On: 'On', Brightness: 'Brightness',
-      },
-      api: { hap: { HapStatusError: class extends Error {}, HAPStatus: { SERVICE_COMMUNICATION_FAILURE: -70402 } } },
-    };
-
-    const stateManager = new FanStateManager(baseDevice, transport, log);
-    new CeilingFanAccessory(platform as never, hapAccessory as never, baseDevice, transport, stateManager);
-    const matterBridge = new MatterFanBridge(api as never, baseDevice, stateManager, log);
+    const fixture = host.createAccessory(baseDevice.name, host.api.hap.uuid.generate(baseDevice.id));
+    const stateManager = new FanStateManager(baseDevice, transport, host.log);
+    new CeilingFanAccessory(host.platform, fixture.accessory, baseDevice, transport, stateManager);
+    const matterBridge = new MatterFanBridge(matter, baseDevice, stateManager, host.log);
     const matterAcc = matterBridge.buildAccessory();
+
+    const fanService = fixture.getService(host.Service.Fanv2)!;
+    const speedChar = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationSpeed)!;
 
     // A Matter speed change immediately updates HAP's state and characteristic push:
     await matterAcc.handlers?.fanControl?.percentSettingChange?.({ percentSetting: 60, oldPercentSetting: 0 }, ctx);
-    expect(hapHandlers.get('RotationSpeed')?.onGet?.()).toBe(60);
-    expect(fanService.updateCharacteristic).toHaveBeenCalledWith('RotationSpeed', 60);
+    expect(speedChar.triggerGet()).toBe(60);
+    expect(fanService.updateCharacteristic).toHaveBeenCalledWith(host.Characteristic.RotationSpeed, 60);
 
     // And a HAP speed change immediately pushes to Matter:
-    api.updateAccessoryState.mockClear();
-    await hapHandlers.get('RotationSpeed')?.onSet?.(100);
-    expect(api.updateAccessoryState).toHaveBeenCalledWith(
+    matter.updateAccessoryState.mockClear();
+    await speedChar.triggerSet(100);
+    expect(matter.updateAccessoryState).toHaveBeenCalledWith(
       matterBridge.uuid,
       'fanControl',
       expect.objectContaining({ percentCurrent: 100, percentSetting: 100 }),

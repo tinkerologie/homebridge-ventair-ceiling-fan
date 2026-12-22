@@ -1,11 +1,20 @@
-import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
+import type { API, Characteristic, CharacteristicValue, HAP, Logging, PlatformAccessory, Service } from 'homebridge';
 
 import type { VentairDevice } from './config.js';
 import { type FanState, MODE_SLEEP, stepToPercent } from './dps.js';
-import type { HomebridgeVentairCeilingFan } from './platform.js';
 import { PLUGIN_VERSION } from './settings.js';
 import { FanStateManager } from './state.js';
 import type { TuyaDevice } from './tuya/device.js';
+
+export interface CeilingFanPlatform {
+  readonly Service: typeof Service;
+  readonly Characteristic: typeof Characteristic;
+  readonly log: Pick<Logging, 'debug' | 'warn'>;
+  readonly api: {
+    readonly hap: Pick<HAP, 'HapStatusError' | 'HAPStatus'>;
+    readonly updatePlatformAccessories?: API['updatePlatformAccessories'];
+  };
+}
 
 export class CeilingFanAccessory {
   private readonly fan: Service;
@@ -13,7 +22,7 @@ export class CeilingFanAccessory {
   private sleepSwitch?: Service;
 
   constructor(
-    private readonly platform: HomebridgeVentairCeilingFan,
+    private readonly platform: CeilingFanPlatform,
     private readonly accessory: PlatformAccessory,
     private readonly device: VentairDevice,
     private readonly transport: TuyaDevice,
@@ -80,7 +89,7 @@ export class CeilingFanAccessory {
     // adds a second one alongside it forever. Reconciling the whole set on every
     // launch — preferring a subtyped match, otherwise adopting the legacy one,
     // and removing any others — is idempotent and self-heals that state.
-    const cachedSwitches = this.accessory.services.filter(s => s.UUID === this.accessory.getService(S.Switch)?.UUID);
+    const cachedSwitches = this.accessory.services.filter(s => s.UUID === S.Switch.UUID);
 
     if (device.exposeModeSwitches) {
       // One switch, covering Sleep only: on writes Sleep, off writes Normal.

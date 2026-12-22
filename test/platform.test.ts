@@ -1,4 +1,6 @@
+import type { MatterAccessory } from 'homebridge';
 import { describe, expect, it, vi } from 'vitest';
+import { createHomebridgeHost, type FakeMatterApi } from './helpers/index.js';
 
 vi.mock('../src/tuya/discovery.js', () => ({
   discover: vi.fn().mockResolvedValue([{ id: 'a'.repeat(20), ip: '192.0.2.11', version: '3.3' }]),
@@ -30,83 +32,56 @@ const { HomebridgeVentairCeilingFan } = await import('../src/platform.js');
 const { CeilingFanAccessory } = await import('../src/accessory.js');
 const { TuyapiDevice } = await import('../src/tuya/tuyapi.js');
 const { discover } = await import('../src/tuya/discovery.js');
-
-function harness() {
-  const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), success: vi.fn(), log: vi.fn() };
-  const handlers: Record<string, () => void> = {};
-  const api = {
-    hap: {
-      Service: { AccessoryInformation: 'info', Fanv2: 'fan', Lightbulb: 'light', Switch: 'switch' },
-      Characteristic: {},
-      Categories: { FAN: 3 },
-      uuid: { generate: (s: string) => `uuid-${s}` },
-    },
-    on: (e: string, fn: () => void) => {
-      handlers[e] = fn;
-    },
-    platformAccessory: class {
-      context: Record<string, unknown> = {};
-      services: unknown[] = [];
-      constructor(public displayName: string, public UUID: string) {}
-      getService() {
-        return undefined;
-      }
-      addService() {
-        const characteristic: Record<string, unknown> = {
-          setProps() { return characteristic; },
-          onSet() { return characteristic; },
-          onGet() { return characteristic; },
-          updateValue() { return characteristic; },
-        };
-        const service: Record<string, unknown> = {
-          setCharacteristic() { return service; },
-          getCharacteristic: () => characteristic,
-          updateCharacteristic: () => service,
-        };
-        return service;
-      }
-    },
-    registerPlatformAccessories: vi.fn(),
-    unregisterPlatformAccessories: vi.fn(),
-  };
-  return { log, api, handlers };
-}
+const { matterUuid } = await import('../src/matter.js');
 
 const device = { id: 'a'.repeat(20), key: 'k'.repeat(16), name: 'Family Room Fan' };
 
+function cachedMatterAccessory(matter: FakeMatterApi, uuid: string, displayName: string): MatterAccessory {
+  return {
+    UUID: uuid,
+    displayName,
+    deviceType: matter.deviceTypes.Fan,
+    manufacturer: 'Ventair',
+    model: 'Skyfan DC',
+    serialNumber: uuid,
+    context: {},
+    clusters: {},
+  };
+}
+
 describe('platform lifecycle', () => {
   it('unregisters accessories no longer present in config', async () => {
-    const { log, api, handlers } = harness();
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
+    const host = createHomebridgeHost();
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
 
-    const stale = { UUID: 'uuid-gone', displayName: 'Removed Fan', context: {} };
-    platform.configureAccessory(stale as never);
+    const stale = host.createAccessory('Removed Fan', 'uuid-gone').accessory;
+    platform.configureAccessory(stale);
 
-    await handlers.didFinishLaunching?.();
-    await vi.waitFor(() => expect(api.unregisterPlatformAccessories).toHaveBeenCalled());
+    host.emit('didFinishLaunching');
+    await vi.waitFor(() => expect(host.api.unregisterPlatformAccessories).toHaveBeenCalled());
 
-    const [, , removed] = api.unregisterPlatformAccessories.mock.calls[0];
+    const [, , removed] = host.api.unregisterPlatformAccessories.mock.calls[0];
     expect(removed).toEqual([stale]);
   });
 
   it('registers a configured device that has no cached accessory', async () => {
-    const { log, api, handlers } = harness();
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
-    await handlers.didFinishLaunching?.();
-    await vi.waitFor(() => expect(api.registerPlatformAccessories).toHaveBeenCalled());
+    const host = createHomebridgeHost();
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    host.emit('didFinishLaunching');
+    await vi.waitFor(() => expect(host.api.registerPlatformAccessories).toHaveBeenCalled());
   });
 
   it('registers nothing when every device is invalid', async () => {
-    const { log, api, handlers } = harness();
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [{ ...device, key: 'short' }] } as never, api as never);
-    await handlers.didFinishLaunching?.();
-    expect(api.registerPlatformAccessories).not.toHaveBeenCalled();
-    expect(log.warn).toHaveBeenCalled();
+    const host = createHomebridgeHost();
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, key: 'short' }] }, host.api);
+    host.emit('didFinishLaunching');
+    expect(host.api.registerPlatformAccessories).not.toHaveBeenCalled();
+    expect(host.log.warn).toHaveBeenCalled();
   });
 
   it('sets up remaining devices when one device setup throws', async () => {
-    const { log, api, handlers } = harness();
-    (CeilingFanAccessory as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(function () {
+    const host = createHomebridgeHost();
+    vi.mocked(CeilingFanAccessory).mockImplementationOnce(function () {
       throw new Error('boom');
     });
 
@@ -114,27 +89,27 @@ describe('platform lifecycle', () => {
       { ...device, id: 'a'.repeat(20), name: 'Broken Fan' },
       { ...device, id: 'b'.repeat(20), name: 'Good Fan' },
     ];
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices } as never, api as never);
-    await handlers.didFinishLaunching?.();
-    await vi.waitFor(() => expect(api.registerPlatformAccessories).toHaveBeenCalled());
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices }, host.api);
+    host.emit('didFinishLaunching');
+    await vi.waitFor(() => expect(host.api.registerPlatformAccessories).toHaveBeenCalled());
 
-    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Broken Fan'), expect.anything());
-    const registered = api.registerPlatformAccessories.mock.calls.map(([, , accessories]) => accessories[0].displayName);
+    expect(host.log.error).toHaveBeenCalledWith(expect.stringContaining('Broken Fan'), expect.anything());
+    const registered = host.api.registerPlatformAccessories.mock.calls.map(([, , accessories]) => accessories[0].displayName);
     expect(registered).toContain('Good Fan');
     expect(registered).not.toContain('Broken Fan');
   });
 
   it('unregisters stale accessories even when the configured device list is empty', async () => {
-    const { log, api, handlers } = harness();
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [] } as never, api as never);
+    const host = createHomebridgeHost();
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [] }, host.api);
 
-    const stale = { UUID: 'uuid-gone', displayName: 'Removed Fan', context: {} };
-    platform.configureAccessory(stale as never);
+    const stale = host.createAccessory('Removed Fan', 'uuid-gone').accessory;
+    platform.configureAccessory(stale);
 
-    await handlers.didFinishLaunching?.();
-    await vi.waitFor(() => expect(api.unregisterPlatformAccessories).toHaveBeenCalled());
+    host.emit('didFinishLaunching');
+    await vi.waitFor(() => expect(host.api.unregisterPlatformAccessories).toHaveBeenCalled());
 
-    const [, , removed] = api.unregisterPlatformAccessories.mock.calls[0];
+    const [, , removed] = host.api.unregisterPlatformAccessories.mock.calls[0];
     expect(removed).toEqual([stale]);
   });
 
@@ -142,46 +117,46 @@ describe('platform lifecycle', () => {
     // parseDevices() drops an invalid entry, but the entry is still IN the config — the
     // user mistyped a key, they did not remove the fan. Unregistering it here would throw
     // away its room, scenes and automations for a typo, which the plugin cannot undo.
-    const { log, api, handlers } = harness();
+    const host = createHomebridgeHost();
     const broken = { ...device, id: 'e'.repeat(20), name: 'Typo Fan', key: 'too-short' };
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [broken] } as never, api as never);
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [broken] }, host.api);
 
-    const cached = { UUID: `uuid-${broken.id}`, displayName: 'Typo Fan', context: {} };
-    platform.configureAccessory(cached as never);
+    const cached = host.createAccessory('Typo Fan', host.api.hap.uuid.generate(broken.id)).accessory;
+    platform.configureAccessory(cached);
 
-    await handlers.didFinishLaunching?.();
+    await platform.discoverDevices();
 
-    expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled();
+    expect(host.api.unregisterPlatformAccessories).not.toHaveBeenCalled();
     expect(platform.accessories.has(cached.UUID)).toBe(true);
   });
 
   it('still unregisters a cached accessory whose device was removed from config, alongside an invalid one', async () => {
-    const { log, api, handlers } = harness();
+    const host = createHomebridgeHost();
     const broken = { ...device, id: 'e'.repeat(20), name: 'Typo Fan', key: 'too-short' };
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [broken] } as never, api as never);
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [broken] }, host.api);
 
-    platform.configureAccessory({ UUID: `uuid-${broken.id}`, displayName: 'Typo Fan', context: {} } as never);
-    const gone = { UUID: 'uuid-gone', displayName: 'Removed Fan', context: {} };
-    platform.configureAccessory(gone as never);
+    platform.configureAccessory(host.createAccessory('Typo Fan', host.api.hap.uuid.generate(broken.id)).accessory);
+    const gone = host.createAccessory('Removed Fan', 'uuid-gone').accessory;
+    platform.configureAccessory(gone);
 
-    await handlers.didFinishLaunching?.();
-    await vi.waitFor(() => expect(api.unregisterPlatformAccessories).toHaveBeenCalled());
+    host.emit('didFinishLaunching');
+    await vi.waitFor(() => expect(host.api.unregisterPlatformAccessories).toHaveBeenCalled());
 
-    const [, , removed] = api.unregisterPlatformAccessories.mock.calls[0];
+    const [, , removed] = host.api.unregisterPlatformAccessories.mock.calls[0];
     expect(removed).toEqual([gone]);
   });
 
   it('gives the transport the protocol version discovery reported when config does not set one', async () => {
-    const { log, api, handlers } = harness();
-    (TuyapiDevice as unknown as ReturnType<typeof vi.fn>).mockClear();
-    (discover as unknown as ReturnType<typeof vi.fn>)
+    const host = createHomebridgeHost();
+    vi.mocked(TuyapiDevice).mockClear();
+    vi.mocked(discover)
       .mockResolvedValueOnce([{ id: device.id, ip: '192.0.2.11', version: '3.4' }]);
 
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
-    await handlers.didFinishLaunching?.();
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    host.emit('didFinishLaunching');
     await vi.waitFor(() => expect(TuyapiDevice).toHaveBeenCalled());
 
-    const [opts] = (TuyapiDevice as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [{ version: string; ip?: string }];
+    const [opts] = vi.mocked(TuyapiDevice).mock.calls[0];
     expect(opts.version).toBe('3.4');
     expect(opts.ip).toBe('192.0.2.11');
   });
@@ -190,34 +165,34 @@ describe('platform lifecycle', () => {
     // Guards the WIRING, not just the getter: dropping `label` here would silently send
     // every transport line back to an id suffix, which unit-testing TuyapiDevice alone
     // cannot catch because those tests inject a label directly.
-    const { log, api, handlers } = harness();
-    (TuyapiDevice as unknown as ReturnType<typeof vi.fn>).mockClear();
+    const host = createHomebridgeHost();
+    vi.mocked(TuyapiDevice).mockClear();
 
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
-    await handlers.didFinishLaunching?.();
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    host.emit('didFinishLaunching');
     await vi.waitFor(() => expect(TuyapiDevice).toHaveBeenCalled());
 
-    const [opts] = (TuyapiDevice as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [{ label?: string }];
+    const [opts] = vi.mocked(TuyapiDevice).mock.calls[0];
     expect(opts.label).toBe(device.name);
   });
 
   it('lets an explicitly configured version win over the discovered one', async () => {
-    const { log, api, handlers } = harness();
-    (TuyapiDevice as unknown as ReturnType<typeof vi.fn>).mockClear();
-    (discover as unknown as ReturnType<typeof vi.fn>)
+    const host = createHomebridgeHost();
+    vi.mocked(TuyapiDevice).mockClear();
+    vi.mocked(discover)
       .mockResolvedValueOnce([{ id: device.id, ip: '192.0.2.11', version: '3.4' }]);
 
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [{ ...device, version: '3.3' }] } as never, api as never);
-    await handlers.didFinishLaunching?.();
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, version: '3.3' }] }, host.api);
+    host.emit('didFinishLaunching');
     await vi.waitFor(() => expect(TuyapiDevice).toHaveBeenCalled());
 
-    const [opts] = (TuyapiDevice as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [{ version: string }];
+    const [opts] = vi.mocked(TuyapiDevice).mock.calls[0];
     expect(opts.version).toBe('3.3');
   });
 
   it('still sets up a device with a static ip when discovery throws', async () => {
-    const { log, api, handlers } = harness();
-    (discover as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('network down'));
+    const host = createHomebridgeHost();
+    vi.mocked(discover).mockRejectedValueOnce(new Error('network down'));
 
     // resolveAddresses() only calls discover() at all if some device is missing an
     // explicit ip — mix a discovered-address device in alongside the static one so
@@ -225,35 +200,35 @@ describe('platform lifecycle', () => {
     const staticDevice = { ...device, id: 'c'.repeat(20), name: 'Static IP Fan', ip: '192.0.2.20' };
     const discoveredDevice = { ...device, id: 'd'.repeat(20), name: 'Discovered Fan' };
     new HomebridgeVentairCeilingFan(
-      log as never,
-      { platform: 'x', devices: [staticDevice, discoveredDevice] } as never,
-      api as never,
+      host.log,
+      { platform: 'x', devices: [staticDevice, discoveredDevice] },
+      host.api,
     );
-    await handlers.didFinishLaunching?.();
+    host.emit('didFinishLaunching');
 
-    await vi.waitFor(() => expect(api.registerPlatformAccessories).toHaveBeenCalled());
-    const registered = api.registerPlatformAccessories.mock.calls.map(([, , accessories]) => accessories[0].displayName);
+    await vi.waitFor(() => expect(host.api.registerPlatformAccessories).toHaveBeenCalled());
+    const registered = host.api.registerPlatformAccessories.mock.calls.map(([, , accessories]) => accessories[0].displayName);
     expect(registered).toContain('Static IP Fan');
-    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('discovery'), 'network down');
+    expect(host.log.warn).toHaveBeenCalledWith(expect.stringContaining('discovery'), 'network down');
     // The failure was contained — it did not propagate to the top-level catch.
-    expect(log.error).not.toHaveBeenCalled();
+    expect(host.log.error).not.toHaveBeenCalled();
   });
 
   it('disconnects all active transports when Homebridge emits shutdown', async () => {
-    const { log, api, handlers } = harness();
-    const tuyapiMock = TuyapiDevice as unknown as ReturnType<typeof vi.fn>;
+    const host = createHomebridgeHost();
+    const tuyapiMock = vi.mocked(TuyapiDevice);
     tuyapiMock.mockClear();
 
     const devices = [
       { ...device, id: 'a'.repeat(20), name: 'Fan One', ip: '192.0.2.10' },
       { ...device, id: 'b'.repeat(20), name: 'Fan Two', ip: '192.0.2.11' },
     ];
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices } as never, api as never);
-    await handlers.didFinishLaunching?.();
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices }, host.api);
+    host.emit('didFinishLaunching');
     await vi.waitFor(() => expect(tuyapiMock).toHaveBeenCalledTimes(2));
 
     const instances = tuyapiMock.mock.results.map(r => r.value as { disconnect: ReturnType<typeof vi.fn> });
-    handlers.shutdown?.();
+    host.emit('shutdown');
 
     for (const instance of instances) {
       expect(instance.disconnect).toHaveBeenCalledTimes(1);
@@ -261,55 +236,28 @@ describe('platform lifecycle', () => {
   });
 
   it('disconnects the transport if accessory setup throws after creating it', async () => {
-    const { log, api, handlers } = harness();
-    const tuyapiMock = TuyapiDevice as unknown as ReturnType<typeof vi.fn>;
+    const host = createHomebridgeHost();
+    const tuyapiMock = vi.mocked(TuyapiDevice);
     tuyapiMock.mockClear();
-    (CeilingFanAccessory as unknown as ReturnType<typeof vi.fn>).mockImplementationOnce(function () {
+    vi.mocked(CeilingFanAccessory).mockImplementationOnce(function () {
       throw new Error('setup failed');
     });
 
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] } as never, api as never);
-    await handlers.didFinishLaunching?.();
-    await vi.waitFor(() => expect(log.error).toHaveBeenCalled());
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [{ ...device, ip: '192.0.2.10' }] }, host.api);
+    host.emit('didFinishLaunching');
+    await vi.waitFor(() => expect(host.log.error).toHaveBeenCalled());
 
     const transport = tuyapiMock.mock.results[0].value as { disconnect: ReturnType<typeof vi.fn> };
     expect(transport.disconnect).toHaveBeenCalledTimes(1);
   });
 });
 
-const { matterUuid } = await import('../src/matter.js');
-
-function matterHarness() {
-  const base = harness();
-  const matter = {
-    deviceTypes: {
-      Fan: { name: 'Fan', code: 0x002b },
-      DimmableLight: { name: 'DimmableLight', code: 0x0101 },
-      OnOffSwitch: { name: 'OnOffSwitch', code: 0x0103 },
-      OnOffOutlet: { name: 'OnOffOutlet', code: 0x010a },
-    },
-    clusterNames: {
-      OnOff: 'onOff',
-      FanControl: 'fanControl',
-      LevelControl: 'levelControl',
-    },
-    registerPlatformAccessories: vi.fn().mockResolvedValue(undefined),
-    unregisterPlatformAccessories: vi.fn().mockResolvedValue(undefined),
-    updateAccessoryState: vi.fn().mockResolvedValue(undefined),
-  };
-  const api = {
-    ...base.api,
-    isMatterEnabled: vi.fn().mockReturnValue(true),
-    matter,
-  };
-  return { ...base, api, matter };
-}
-
 describe('Matter platform lifecycle', () => {
   it('registers Matter accessories when Matter is enabled on the bridge', async () => {
-    const { log, api, handlers, matter } = matterHarness();
-    new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
-    await handlers.didFinishLaunching?.();
+    const host = createHomebridgeHost({ matterEnabled: true });
+    const matter = host.matter!;
+    new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    host.emit('didFinishLaunching');
 
     await vi.waitFor(() => expect(matter.registerPlatformAccessories).toHaveBeenCalled());
     const [, , registered] = matter.registerPlatformAccessories.mock.calls[0];
@@ -320,9 +268,10 @@ describe('Matter platform lifecycle', () => {
   });
 
   it('re-registers a cached Matter accessory on restart so live handlers are attached', async () => {
-    const { log, api, matter } = matterHarness();
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
-    platform.configureMatterAccessory({ UUID: matterUuid(device.id), displayName: device.name } as never);
+    const host = createHomebridgeHost({ matterEnabled: true });
+    const matter = host.matter!;
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    platform.configureMatterAccessory(cachedMatterAccessory(matter, matterUuid(device.id), device.name));
 
     await platform.discoverDevices();
     expect(matter.registerPlatformAccessories).toHaveBeenCalled();
@@ -330,54 +279,56 @@ describe('Matter platform lifecycle', () => {
   });
 
   it('unregisters stale Matter accessories removed from config', async () => {
-    const { log, api, handlers, matter } = matterHarness();
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
-    const staleMatter = { UUID: 'stale-matter-uuid', displayName: 'Removed Matter Fan' };
-    platform.configureMatterAccessory(staleMatter as never);
+    const host = createHomebridgeHost({ matterEnabled: true });
+    const matter = host.matter!;
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    const staleMatter = cachedMatterAccessory(matter, 'stale-matter-uuid', 'Removed Matter Fan');
+    platform.configureMatterAccessory(staleMatter);
 
-    await handlers.didFinishLaunching?.();
+    host.emit('didFinishLaunching');
     await vi.waitFor(() => expect(matter.unregisterPlatformAccessories).toHaveBeenCalled());
     const [, , removed] = matter.unregisterPlatformAccessories.mock.calls[0];
     expect(removed).toEqual([staleMatter]);
   });
 
   it('keeps a cached Matter accessory whose config entry failed validation', async () => {
-    const { log, api, matter } = matterHarness();
+    const host = createHomebridgeHost({ matterEnabled: true });
+    const matter = host.matter!;
     const broken = { ...device, id: 'e'.repeat(20), name: 'Typo Matter Fan', key: 'too-short' };
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [broken] } as never, api as never);
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [broken] }, host.api);
 
-    platform.configureMatterAccessory({ UUID: matterUuid(broken.id), displayName: 'Typo Matter Fan' } as never);
+    platform.configureMatterAccessory(cachedMatterAccessory(matter, matterUuid(broken.id), 'Typo Matter Fan'));
 
     await platform.discoverDevices();
     expect(matter.unregisterPlatformAccessories).not.toHaveBeenCalled();
   });
 
   it('keeps a cached Matter accessory when registerPlatformAccessories rejects transiently', async () => {
-    const { log, api, matter } = matterHarness();
+    const host = createHomebridgeHost({ matterEnabled: true });
+    const matter = host.matter!;
     matter.registerPlatformAccessories.mockRejectedValueOnce(new Error('bridge not ready'));
 
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
-    platform.configureMatterAccessory({ UUID: matterUuid(device.id), displayName: device.name } as never);
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
+    platform.configureMatterAccessory(cachedMatterAccessory(matter, matterUuid(device.id), device.name));
 
     await platform.discoverDevices();
-    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Setup failed'), expect.anything());
+    expect(host.log.error).toHaveBeenCalledWith(expect.stringContaining('Setup failed'), expect.anything());
     expect(matter.unregisterPlatformAccessories).not.toHaveBeenCalled();
   });
 
   it('catches and logs a rejected Matter unregister instead of an unhandled rejection', async () => {
-    const { log, api, handlers, matter } = matterHarness();
+    const host = createHomebridgeHost({ matterEnabled: true });
+    const matter = host.matter!;
     matter.unregisterPlatformAccessories.mockRejectedValueOnce(new Error('bridge unreachable'));
-    const platform = new HomebridgeVentairCeilingFan(log as never, { platform: 'x', devices: [device] } as never, api as never);
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [device] }, host.api);
 
-    platform.configureMatterAccessory({ UUID: 'stale-matter-uuid', displayName: 'Removed Matter Fan' } as never);
+    platform.configureMatterAccessory(cachedMatterAccessory(matter, 'stale-matter-uuid', 'Removed Matter Fan'));
 
-    await handlers.didFinishLaunching?.();
+    host.emit('didFinishLaunching');
     await vi.waitFor(() => expect(matter.unregisterPlatformAccessories).toHaveBeenCalled());
-    expect(log.warn).toHaveBeenCalledWith(
+    expect(host.log.warn).toHaveBeenCalledWith(
       expect.stringContaining('stale Matter'),
       'bridge unreachable',
     );
   });
 });
-
-

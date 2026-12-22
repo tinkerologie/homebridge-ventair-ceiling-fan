@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { DP } from '../src/dps.js';
 import { FanStateManager } from '../src/state.js';
-import { FakeTuyaDevice } from '../src/tuya/device.js';
+import { FakeTuyaDevice } from './helpers/index.js';
 
 function makeManager() {
   const transport = new FakeTuyaDevice();

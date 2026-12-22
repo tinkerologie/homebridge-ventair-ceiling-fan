@@ -164,7 +164,7 @@ export class TuyapiDevice implements TuyaDevice {
     }
   }
 
-  constructor(private readonly opts: TuyapiOptions, private readonly log: Logging) {
+  constructor(private readonly opts: TuyapiOptions, private readonly log: Pick<Logging, 'info' | 'warn' | 'debug'>) {
     this.device = this.createDevice();
     this.wireDevice();
   }

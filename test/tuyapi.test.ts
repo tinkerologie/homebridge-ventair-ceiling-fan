@@ -53,10 +53,7 @@ vi.mock('tuyapi', () => ({
 const { TuyapiDevice } = await import('../src/tuya/tuyapi.js');
 
 const logMocks = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
-// Homebridge's `Logging` is a callable interface with more members than these tests ever
-// touch; the stub is deliberately partial, cast once here rather than at ~35 call sites
-// (same `as never` pattern platform.test.ts uses).
-const log = logMocks as never;
+const log = logMocks;
 const opts = { id: 'abc123', key: 'x'.repeat(16), version: '3.3' as const };
 
 function fire(event: string) {

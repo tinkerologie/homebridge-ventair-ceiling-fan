@@ -54,22 +54,67 @@ export class FanStateManager {
   private readonly listeners = new Set<StateChangeListener>();
   private readonly speedStepListeners = new Set<(step: number) => void>();
   private initialRefresh?: Promise<void>;
+  private detachDps?: () => void;
+  private started = false;
+  private stopped = false;
 
   constructor(
     private readonly device: Pick<VentairDevice, 'name'>,
     private readonly transport: TuyaDevice,
     private readonly log: Pick<Logging, 'debug' | 'warn'>,
   ) {
-    this.transport.onDps(dps => this.applyUpdate(dps));
+    this.detachDps = this.transport.onDps(dps => this.applyUpdate(dps));
     this.transport.onConnected(() => {
+      if (this.stopped) {
+        return;
+      }
       const p = this.refresh();
       this.initialRefresh ??= p;
     });
-    this.transport.onDisconnected(() => this.log.debug(`[${this.device.name}] disconnected`));
+    this.transport.onDisconnected(() => {
+      if (this.stopped) {
+        return;
+      }
+      this.log.debug(`[${this.device.name}] disconnected`);
+    });
   }
 
   get connected(): boolean {
     return this.transport.connected;
+  }
+
+  /**
+   * Begin owning the Fan's Transport session. Connects the transport when offline,
+   * or triggers the initial datapoint refresh immediately if already connected.
+   */
+  start(): void {
+    if (this.started || this.stopped) {
+      return;
+    }
+    this.started = true;
+    if (this.transport.connected) {
+      const p = this.refresh();
+      this.initialRefresh ??= p;
+      return;
+    }
+    void this.transport.connect().catch(error => {
+      this.log.debug(`[${this.device.name}] connect failed:`, error instanceof Error ? error.message : error);
+    });
+  }
+
+  /**
+   * Detach transport listeners and disconnect the Fan's Transport session.
+   */
+  stop(): void {
+    if (this.stopped) {
+      return;
+    }
+    this.stopped = true;
+    this.detachDps?.();
+    this.detachDps = undefined;
+    this.listeners.clear();
+    this.speedStepListeners.clear();
+    this.transport.disconnect();
   }
 
   /**
@@ -100,11 +145,6 @@ export class FanStateManager {
     if (!on) {
       await this.write({ power: false });
       return;
-    }
-    if (!this.initialRefresh) {
-      // Allow a queued microtask `transport.connect()` (scheduled in `CeilingFanAccessory`)
-      // to start the initial `refresh()` before reading `state.speedStep`.
-      await Promise.resolve();
     }
     if (this.initialRefresh) {
       await this.initialRefresh;
@@ -210,9 +250,15 @@ export class FanStateManager {
 
   private async refresh(): Promise<void> {
     try {
-      this.applyUpdate(await this.transport.get());
+      const dps = await this.transport.get();
+      if (this.stopped) {
+        return;
+      }
+      this.applyUpdate(dps);
     } catch (error) {
-      this.log.debug(`[${this.device.name}] initial refresh failed:`, error instanceof Error ? error.message : error);
+      if (!this.stopped) {
+        this.log.debug(`[${this.device.name}] initial refresh failed:`, error instanceof Error ? error.message : error);
+      }
     }
   }
 

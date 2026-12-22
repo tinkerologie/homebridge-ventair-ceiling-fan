@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Independent Homebridge 2.6 HAP and Matter bridged transport gating (`isHapEnabled`, `isHapExternalsOnly`, `isMatterEnabled`, and `isMatterExternalsOnly`, guarded with optional chaining for Homebridge 1.8–2.4 compatibility), enabling Matter-only bridges (such as dedicated Home Assistant child bridges) without creating unused HAP accessories, skipping Tuya LAN sessions with a single warning when neither transport publishes bridged accessories, and seeding Remembered Speed from the cached Matter `fanControl.percentSetting` in Matter-only mode (#77).
+
 ### Changed
 
+- Made `FanStateManager` the single owner of each fan's Tuya transport startup (`start`) and shutdown (`stop`, including listener detachment), removing direct transport coupling and deferred microtask startup from `CeilingFanAccessory` and removing the microtask yield workaround from `FanStateManager.setPower` (#77).
 - Upgraded the development and typecheck baseline to Homebridge 2.6 while preserving Homebridge 1.8.x and 2.x runtime compatibility, ensured the plugin entrypoint uses type-only Homebridge imports with zero runtime package imports at startup, and removed the `FakeTuyaDevice` test double from the published package output (#76).
+
+### Fixed
+
+- Isolated Matter registration failures from HAP so a transient Matter registration error never disconnects or disables an active HAP fan, attached `MatterFanBridge` state subscriptions only after Matter registration resolves (detaching cleanly on shutdown), and recorded newly registered HAP accessories in the platform cache map (#77).
+- Preserved user-applied `ConfiguredName` values in Apple Home across Homebridge restarts by seeding `ConfiguredName` only when absent or blank (#77).
 
 ## [2.2.0] - 2026-12-01
 

@@ -246,6 +246,7 @@ export function buildMatterAccessory(
  */
 export class MatterFanBridge {
   readonly uuid: string;
+  private detachState?: () => void;
 
   private readonly callbacks: MatterFanCallbacks = {
     setPower: on => this.runCommand(() => this.stateManager.setPower(on)),
@@ -262,9 +263,22 @@ export class MatterFanBridge {
     private readonly log: Pick<Logging, 'debug' | 'warn'>,
   ) {
     this.uuid = matterUuid(device.id);
-    this.stateManager.onChange(() => {
+  }
+
+  /** Subscribe to FanStateManager updates after Matter accessory registration resolves. */
+  attach(): void {
+    if (this.detachState) {
+      return;
+    }
+    this.detachState = this.stateManager.onChange(() => {
       void this.pushState();
     });
+  }
+
+  /** Unsubscribe from FanStateManager updates on shutdown or teardown. */
+  detach(): void {
+    this.detachState?.();
+    this.detachState = undefined;
   }
 
   /** The descriptor to pass to `matterApi.registerPlatformAccessories`. */

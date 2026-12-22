@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CeilingFanAccessory } from '../src/accessory.js';
 import type { VentairDevice } from '../src/config.js';
 import { DP } from '../src/dps.js';
+import { FanStateManager } from '../src/state.js';
 import { createHomebridgeHost, FakeTuyaDevice } from './helpers/index.js';
 
 function harness(overrides: Partial<VentairDevice> = {}) {
@@ -19,12 +20,23 @@ function harness(overrides: Partial<VentairDevice> = {}) {
   return { host, platform: host.platform, fixture, device };
 }
 
+function attachAccessory(
+  platform: ReturnType<typeof harness>['platform'],
+  fixture: ReturnType<typeof harness>['fixture'],
+  device: VentairDevice,
+  transport: FakeTuyaDevice,
+): FanStateManager {
+  const stateManager = new FanStateManager(device, transport, platform.log);
+  new CeilingFanAccessory(platform, fixture.accessory, device, stateManager);
+  return stateManager;
+}
+
 describe('fan control', () => {
   it('turning speed to 0 powers the fan off and retains the remembered speed percentage', async () => {
     const { host, platform, fixture, device } = harness();
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     const speed = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationSpeed)!;
     const active = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.Active)!;
@@ -42,7 +54,8 @@ describe('fan control', () => {
     const { host, platform, fixture, device } = harness();
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    const stateManager = attachAccessory(platform, fixture, device, transport);
+    stateManager.start();
 
     await fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.Active)!.triggerSet(1);
     expect(transport.state[DP.power]).toBe(true);
@@ -54,7 +67,8 @@ describe('fan control', () => {
     const transport = new FakeTuyaDevice();
     transport.state = { [DP.power]: false, [DP.speed]: 2 };
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    const stateManager = attachAccessory(platform, fixture, device, transport);
+    stateManager.start();
 
     await fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.Active)!.triggerSet(1);
     expect(transport.state[DP.power]).toBe(true);
@@ -68,7 +82,8 @@ describe('fan control', () => {
     const transport = new FakeTuyaDevice();
     transport.state = { [DP.power]: false };
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    const stateManager = attachAccessory(platform, fixture, device, transport);
+    stateManager.start();
 
     const active = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.Active)!;
     const speed = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationSpeed)!;
@@ -95,7 +110,8 @@ describe('fan control', () => {
     });
     vi.spyOn(transport, 'get').mockReturnValueOnce(deferredGet);
 
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    const stateManager = attachAccessory(platform, fixture, device, transport);
+    stateManager.start();
 
     const active = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.Active)!;
     const speed = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationSpeed)!;
@@ -125,11 +141,15 @@ describe('fan control', () => {
     expect(speed.triggerGet()).toBe(60);
   });
 
-  it('throws while disconnected instead of reporting stale state', async () => {
+  it('throws while disconnected instead of reporting stale state and never connects the transport itself', async () => {
     const { host, platform, fixture, device } = harness();
-    const transport = new FakeTuyaDevice(); // never connected
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    const transport = new FakeTuyaDevice(); // never started
+    const connectSpy = vi.spyOn(transport, 'connect');
+    attachAccessory(platform, fixture, device, transport);
 
+    // Flush microtasks to verify CeilingFanAccessory does not schedule a deferred connect().
+    await Promise.resolve();
+    expect(connectSpy).not.toHaveBeenCalled();
     expect(() => fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.Active)!.triggerGet()).toThrow();
   });
 
@@ -137,7 +157,7 @@ describe('fan control', () => {
     const { host, platform, fixture, device } = harness({ exposeModeSwitches: true });
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     const sleepOn = fixture.getCharacteristic(host.Service.Switch, host.Characteristic.On, 'sleep')!;
 
@@ -155,7 +175,7 @@ describe('fan control', () => {
     const { host, platform, fixture, device } = harness({ exposeModeSwitches: false });
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     expect(fixture.getService(host.Service.Switch)).toBeUndefined();
   });
@@ -165,14 +185,14 @@ describe('fan control', () => {
 
     const transport1 = new FakeTuyaDevice();
     await transport1.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport1);
+    attachAccessory(platform, fixture, device, transport1);
     const callsAfterFirst = fixture.addService.mock.calls.length;
 
     // Simulates a Homebridge restart: same accessory object, already carrying the
     // Switch service from the first construction.
     const transport2 = new FakeTuyaDevice();
     await transport2.connect();
-    expect(() => new CeilingFanAccessory(platform, fixture.accessory, device, transport2))
+    expect(() => attachAccessory(platform, fixture, device, transport2))
       .not.toThrow();
 
     expect(fixture.addService.mock.calls.length).toBe(callsAfterFirst);
@@ -187,7 +207,7 @@ describe('fan control', () => {
 
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    expect(() => new CeilingFanAccessory(platform, fixture.accessory, device, transport))
+    expect(() => attachAccessory(platform, fixture, device, transport))
       .not.toThrow();
 
     const switches = fixture.services.filter(s => s.UUID === host.Service.Switch.UUID);
@@ -206,7 +226,7 @@ describe('fan control', () => {
 
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     const switches = fixture.services.filter(s => s.UUID === host.Service.Switch.UUID);
     expect(switches).toHaveLength(1);
@@ -218,7 +238,7 @@ describe('fan control', () => {
     const transport = new FakeTuyaDevice();
     await transport.connect();
     vi.spyOn(transport, 'set').mockRejectedValue(new Error('device unreachable'));
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
     // The device reports its own state first. Rollback restores that confirmed value —
     // never the failed write's optimistic snapshot, which under overlapping writes can
     // hold a value the fan never received.
@@ -249,7 +269,7 @@ describe('fan control', () => {
     const { host, platform, fixture, device } = harness();
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     const speed = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationSpeed)!;
 
@@ -293,7 +313,7 @@ describe('fan control', () => {
     const { host, platform, fixture, device } = harness();
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     const speed = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationSpeed)!;
 
@@ -326,7 +346,7 @@ describe('fan control', () => {
 
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     expect(fixture.services.filter(s => s.UUID === host.Service.Switch.UUID)).toHaveLength(0);
   });
@@ -337,7 +357,7 @@ describe('fan control', () => {
 
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     expect(fixture.services.filter(s => s.UUID === host.Service.Lightbulb.UUID)).toHaveLength(0);
   });
@@ -353,10 +373,55 @@ describe('accessory information', () => {
 
     const { host, platform, fixture, device } = harness();
     const transport = new FakeTuyaDevice();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     const info = fixture.getService(host.Service.AccessoryInformation)!;
     expect(info.getCharacteristic(host.Characteristic.FirmwareRevision).value).toBe(pkg.version);
+  });
+
+  it('seeds ConfiguredName on new services and preserves user renames across restarts', async () => {
+    const { host, platform, fixture, device } = harness({
+      hasLight: true,
+      exposeModeSwitches: true,
+    });
+    const transport1 = new FakeTuyaDevice();
+    attachAccessory(platform, fixture, device, transport1);
+
+    const fan = fixture.getService(host.Service.Fanv2)!;
+    const light = fixture.getService(host.Service.Lightbulb)!;
+    const sleep = fixture.getServiceById(host.Service.Switch, 'sleep')!;
+
+    expect(fan.getCharacteristic(host.Characteristic.ConfiguredName).value).toBe(device.name);
+    expect(light.getCharacteristic(host.Characteristic.ConfiguredName).value).toBe(`${device.name} Light`);
+    expect(sleep.getCharacteristic(host.Characteristic.ConfiguredName).value).toBe(`${device.name} Sleep`);
+
+    // Simulate the user renaming each tile in Apple Home.
+    fan.setCharacteristic(host.Characteristic.ConfiguredName, 'Lounge Breeze');
+    light.setCharacteristic(host.Characteristic.ConfiguredName, 'Lounge Ceiling Lamp');
+    sleep.setCharacteristic(host.Characteristic.ConfiguredName, 'Night Mode');
+
+    // Restart Homebridge with the same cached accessory.
+    const transport2 = new FakeTuyaDevice();
+    attachAccessory(platform, fixture, device, transport2);
+
+    expect(fan.getCharacteristic(host.Characteristic.ConfiguredName).value).toBe('Lounge Breeze');
+    expect(light.getCharacteristic(host.Characteristic.ConfiguredName).value).toBe('Lounge Ceiling Lamp');
+    expect(sleep.getCharacteristic(host.Characteristic.ConfiguredName).value).toBe('Night Mode');
+    // Display Name is still kept in sync on launch.
+    expect(fan.getCharacteristic(host.Characteristic.Name).value).toBe(device.name);
+    expect(light.getCharacteristic(host.Characteristic.Name).value).toBe(`${device.name} Light`);
+    expect(sleep.getCharacteristic(host.Characteristic.Name).value).toBe('Sleep');
+  });
+
+  it('re-seeds ConfiguredName when a cached service carries an empty string value', () => {
+    const { host, platform, fixture, device } = harness();
+    const cachedFan = fixture.accessory.addService(host.Service.Fanv2);
+    cachedFan.setCharacteristic(host.Characteristic.ConfiguredName, '');
+
+    const transport = new FakeTuyaDevice();
+    attachAccessory(platform, fixture, device, transport);
+
+    expect(fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.ConfiguredName)?.value).toBe(device.name);
   });
 
   it('exposes the Fanv2, Lightbulb, and Sleep Switch services and required characteristics with whole-step props', async () => {
@@ -366,7 +431,7 @@ describe('accessory information', () => {
     });
     const transport = new FakeTuyaDevice();
     await transport.connect();
-    new CeilingFanAccessory(platform, fixture.accessory, device, transport);
+    attachAccessory(platform, fixture, device, transport);
 
     const serviceUUIDs = fixture.services.map(s => s.UUID);
     expect(serviceUUIDs).toContain(host.Service.Fanv2.UUID);

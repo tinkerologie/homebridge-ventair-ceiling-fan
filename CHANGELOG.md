@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hardened dual-transport and custom UI edge cases: re-applied still-owned unnotified keys in `FanStateManager` when a non-matching inbound datapoint arrives before a readback-confirmed write resolves (preventing HAP/Matter state divergence), detached `CeilingFanAccessory` listeners on failed HAP registration and bridge shutdown, validated UDP broadcast `ip`/`version` and `/discover` array responses before persisting discovered fans in the custom UI, and ignored non-finite Matter `percentSetting`/`level` inputs (#75).
 - Custom UI now validates pinned IPv4 addresses strictly before saving (blocking invalid values with inline accessible error feedback and a toast while allowing empty input to clear back to auto-discovery) and corrects the empty-state copy so it no longer claims a manual-add form exists below (#81).
 - Isolated Matter registration failures from HAP so a transient Matter registration error never disconnects or disables an active HAP fan, attached `MatterFanBridge` state subscriptions only after Matter registration resolves (detaching cleanly on shutdown), and recorded newly registered HAP accessories in the platform cache map (#77).
 - Preserved user-applied `ConfiguredName` values in Apple Home across Homebridge restarts by seeding `ConfiguredName` only when absent or blank (#77).

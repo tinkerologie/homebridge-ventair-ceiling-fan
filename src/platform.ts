@@ -30,6 +30,7 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
   /** IDs from the RAW config — see `removeStaleAccessories`. */
   private readonly configuredIds: string[];
   private readonly stateManagers: FanStateManager[] = [];
+  private readonly hapAccessories: CeilingFanAccessory[] = [];
   private readonly matterBridges: MatterFanBridge[] = [];
 
   constructor(
@@ -60,6 +61,15 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
   }
 
   private shutdown(): void {
+    for (const accessory of this.hapAccessories) {
+      try {
+        accessory.detach();
+      } catch (error) {
+        this.log.debug('HAP accessory detach failed during shutdown:', error instanceof Error ? error.message : error);
+      }
+    }
+    this.hapAccessories.length = 0;
+
     for (const bridge of this.matterBridges) {
       try {
         bridge.detach();
@@ -172,6 +182,7 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
 
     let hapReady = false;
     let matterReady = false;
+    let hapAccessory: CeilingFanAccessory | undefined;
 
     if (hapActive) {
       try {
@@ -179,17 +190,19 @@ export class HomebridgeVentairCeilingFan implements DynamicPlatformPlugin {
         if (existing) {
           this.log.info('Restoring accessory from cache:', sanitizeLogLabel(existing.displayName));
           existing.context.device = device;
-          new CeilingFanAccessory(this, existing, device, stateManager);
+          hapAccessory = new CeilingFanAccessory(this, existing, device, stateManager);
         } else {
           this.log.info('Adding new ceiling fan:', safeName);
           const accessory = new this.api.platformAccessory(device.name, uuid, this.api.hap.Categories.FAN);
           accessory.context.device = device;
-          new CeilingFanAccessory(this, accessory, device, stateManager);
+          hapAccessory = new CeilingFanAccessory(this, accessory, device, stateManager);
           this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
           this.accessories.set(uuid, accessory);
         }
+        this.hapAccessories.push(hapAccessory);
         hapReady = true;
       } catch (error) {
+        hapAccessory?.detach();
         if (!matterActive) {
           stateManager.stop();
           throw error;

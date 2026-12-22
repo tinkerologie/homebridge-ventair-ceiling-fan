@@ -19,6 +19,8 @@ export class CeilingFanAccessory {
   private readonly fan: Service;
   private readonly light?: Service;
   private sleepSwitch?: Service;
+  private detachState?: () => void;
+  private detachSpeedStep?: () => void;
 
   constructor(
     private readonly platform: CeilingFanPlatform,
@@ -29,7 +31,6 @@ export class CeilingFanAccessory {
     const { Characteristic, Service: S } = this.platform;
 
     this.stateManager.seedSpeedStep(this.accessory.context.lastSpeedStep);
-    this.stateManager.onSpeedStepRemembered(step => this.rememberSpeedStep(step));
 
     this.accessory.getService(S.AccessoryInformation)
       ?.setCharacteristic(Characteristic.Manufacturer, DEVICE_MANUFACTURER)
@@ -128,7 +129,16 @@ export class CeilingFanAccessory {
       }
     }
 
-    this.stateManager.onChange(patch => this.pushToCharacteristics(patch));
+    this.detachSpeedStep = this.stateManager.onSpeedStepRemembered(step => this.rememberSpeedStep(step));
+    this.detachState = this.stateManager.onChange(patch => this.pushToCharacteristics(patch));
+  }
+
+  /** Unsubscribe from FanStateManager updates on setup rollback or shutdown. */
+  detach(): void {
+    this.detachState?.();
+    this.detachState = undefined;
+    this.detachSpeedStep?.();
+    this.detachSpeedStep = undefined;
   }
 
   /**

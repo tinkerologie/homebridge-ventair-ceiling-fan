@@ -572,4 +572,37 @@ describe('MatterFanBridge and shared FanStateManager', () => {
     vi.spyOn(transport, 'set').mockRejectedValueOnce(rootCause);
     await expect(acc.handlers?.onOff?.on?.({}, ctx)).rejects.toBe(rootCause);
   });
+
+  it('ignores non-finite and NaN percentSetting and light level inputs without writing to transport', async () => {
+    const api = createFakeMatterApi();
+    const transport = new FakeTuyaDevice({ echoOnSet: true });
+    await transport.connect();
+    const log = createTestLogger();
+    const device = { ...baseDevice, hasLight: true, exposeModeSwitches: true };
+    const stateManager = new FanStateManager(device, transport, log);
+    const bridge = new MatterFanBridge(api, device, stateManager, log);
+    bridge.attach();
+    const acc = bridge.buildAccessory();
+    const lightPart = acc.parts?.find(p => p.id === 'light');
+
+    for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      await acc.handlers?.fanControl?.percentSettingChange?.(
+        { percentSetting: invalid, oldPercentSetting: 0 },
+        ctx,
+      );
+      await lightPart?.handlers?.levelControl?.moveToLevel?.(
+        { level: invalid, transitionTime: null, optionsMask: {}, optionsOverride: {} },
+        ctx,
+      );
+      await lightPart?.handlers?.levelControl?.moveToLevelWithOnOff?.(
+        { level: invalid, transitionTime: null, optionsMask: {}, optionsOverride: {} },
+        ctx,
+      );
+    }
+
+    expect(transport.writes).toEqual([]);
+    expect(stateManager.state.speedStep).toBe(0);
+    expect(stateManager.state.lightBrightness).toBe(100);
+    expect(stateManager.state.lightPower).toBe(false);
+  });
 });

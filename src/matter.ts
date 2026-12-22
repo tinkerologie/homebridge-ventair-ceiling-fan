@@ -70,6 +70,7 @@ export function matterUuid(deviceId: string): string {
  */
 export class MatterFanBridge {
   readonly uuid: string;
+  private readonly logLabel: string;
   private detachState?: () => void;
 
   constructor(
@@ -79,6 +80,7 @@ export class MatterFanBridge {
     private readonly log: Pick<Logging, 'debug' | 'warn'>,
   ) {
     this.uuid = matterUuid(device.id);
+    this.logLabel = sanitizeLogLabel(device.name);
   }
 
   private get lightDeviceType() {
@@ -189,9 +191,16 @@ export class MatterFanBridge {
             off: () => this.runCommand(() => this.stateManager.setLightPower(false)),
           },
           levelControl: {
-            moveToLevel: ({ level }: { level: number }) =>
-              this.runCommand(() => this.stateManager.setLightBrightness(matterLevelToPercent(level))),
+            moveToLevel: ({ level }: { level: number }) => {
+              if (typeof level !== 'number' || !Number.isFinite(level)) {
+                return undefined;
+              }
+              return this.runCommand(() => this.stateManager.setLightBrightness(matterLevelToPercent(level)));
+            },
             moveToLevelWithOnOff: ({ level }: { level: number }) => {
+              if (typeof level !== 'number' || !Number.isFinite(level)) {
+                return undefined;
+              }
               if (level <= MATTER_MIN_LIGHT_LEVEL) {
                 return this.runCommand(() => this.stateManager.setLightPower(false));
               }
@@ -235,7 +244,7 @@ export class MatterFanBridge {
         },
         fanControl: {
           percentSettingChange: ({ percentSetting }) => {
-            if (percentSetting !== null && percentSetting !== undefined) {
+            if (typeof percentSetting === 'number' && Number.isFinite(percentSetting)) {
               return this.runCommand(() => this.stateManager.setSpeedPercent(percentSetting));
             }
             return undefined;
@@ -273,9 +282,7 @@ export class MatterFanBridge {
 
   private async runCommand(action: () => Promise<void>): Promise<void> {
     if (!this.stateManager.connected) {
-      const message = `[${sanitizeLogLabel(this.device.name)}] fan is disconnected`;
-      const StatusError = this.matterApi.status?.InvalidInState ?? this.matterApi.status?.Failure;
-      throw StatusError ? new StatusError(message) : new Error(message);
+      throw this.toMatterError(new Error(`[${this.logLabel}] fan is disconnected`));
     }
     try {
       await action();
@@ -342,7 +349,7 @@ export class MatterFanBridge {
       if (result.status === 'rejected') {
         const error = result.reason;
         this.log.debug(
-          `[${sanitizeLogLabel(this.device.name)}] Matter state push failed for ${updates[i].label}:`,
+          `[${this.logLabel}] Matter state push failed for ${updates[i].label}:`,
           error instanceof Error ? error.message : error,
         );
       }

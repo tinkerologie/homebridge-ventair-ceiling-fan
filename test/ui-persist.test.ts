@@ -387,6 +387,65 @@ describe('homebridge-ui scan() and badges', () => {
     const badge = doc.getElementById('fan-list')!.find(el => el.classList.contains('badge'))!;
     expect(badge.textContent).toBe('Configured');
   });
+
+  it('handles non-array /discover responses safely without throwing or clearing prior scan warnings', async () => {
+    const doc = new FakeDocument();
+    const { host } = createFakeHost([{
+      platform: 'HomebridgeVentairCeilingFan',
+      name: 'Skyfan DC Ceiling Fan',
+      devices: [{ id: FAN_ID_A, name: 'Lounge', key: KEY_A }],
+    }]);
+    vi.mocked(host.request)
+      .mockResolvedValueOnce([{ id: FAN_ID_B, ip: '192.0.2.11', version: '3.3' }])
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ unexpected: true });
+
+    const ui = createUiController(host, doc);
+    await ui.loadConfig();
+
+    await ui.scan();
+    expect(doc.getElementById('fan-list')!.findAll(el => el.classList.contains('badge'))[0].textContent)
+      .toBe('Not found on network');
+
+    vi.mocked(host.toast.error).mockClear();
+    await ui.scan();
+    expect(host.toast.error).not.toHaveBeenCalled();
+    expect(ui.isBusy()).toBe(false);
+    expect(doc.getElementById('fan-list')!.findAll(el => el.classList.contains('badge'))[0].textContent)
+      .toBe('Not found on network');
+
+    await ui.scan();
+    expect(host.toast.error).not.toHaveBeenCalled();
+    expect(ui.isBusy()).toBe(false);
+  });
+
+  it('omits malformed UDP broadcast ip and unsupported version when adding a discovered fan to config', async () => {
+    const doc = new FakeDocument();
+    const { host, getSavedConfig } = createFakeHost();
+    vi.mocked(host.request).mockResolvedValueOnce([
+      { id: FAN_ID_A, ip: '192.0.2.999', version: '9.9' },
+      { id: FAN_ID_B, ip: '192.0.2.25', version: '3.5' },
+    ]);
+
+    const ui = createUiController(host, doc);
+    await ui.loadConfig();
+    await ui.scan();
+
+    const list = doc.getElementById('fan-list')!;
+    const addButtons = list.findAll(el => el.tagName === 'button' && el.textContent === 'Add to config');
+    expect(addButtons).toHaveLength(2);
+
+    await addButtons[0].trigger('click');
+    const savedMalformed = getSavedConfig()[0].devices?.find(d => d.id === FAN_ID_A);
+    expect(savedMalformed).toBeDefined();
+    expect(savedMalformed).not.toHaveProperty('ip');
+    expect(savedMalformed).not.toHaveProperty('version');
+
+    const remainingAddBtn = list.find(el => el.tagName === 'button' && el.textContent === 'Add to config')!;
+    await remainingAddBtn.trigger('click');
+    const savedValid = getSavedConfig()[0].devices?.find(d => d.id === FAN_ID_B);
+    expect(savedValid).toMatchObject({ id: FAN_ID_B, ip: '192.0.2.25', version: '3.5' });
+  });
 });
 
 describe('homebridge-ui Advanced settings: IPv4 validation', () => {

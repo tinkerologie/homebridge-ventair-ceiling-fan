@@ -689,4 +689,23 @@ describe('accessory information', () => {
     expect(sleepOn?.onGetHandler).toBeTypeOf('function');
     expect(sleepOn?.onSetHandler).toBeTypeOf('function');
   });
+
+  it('unsubscribes state and Remembered Speed listeners idempotently on detach()', async () => {
+    const { host, platform, fixture, device } = harness();
+    const transport = new FakeTuyaDevice();
+    await transport.connect();
+    const stateManager = new FanStateManager(device, transport, platform.log);
+    const accessory = new CeilingFanAccessory(platform, fixture.accessory, device, stateManager);
+
+    const fan = fixture.getService(host.Service.Fanv2)!;
+    fan.updateCharacteristic.mockClear();
+    vi.mocked(platform.api.updatePlatformAccessories!).mockClear();
+
+    accessory.detach();
+    accessory.detach(); // idempotent
+
+    transport.emitDps({ [DP.power]: true, [DP.speed]: 4 });
+    expect(fan.updateCharacteristic).not.toHaveBeenCalled();
+    expect(platform.api.updatePlatformAccessories).not.toHaveBeenCalled();
+  });
 });

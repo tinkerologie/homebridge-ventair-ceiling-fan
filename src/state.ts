@@ -214,8 +214,12 @@ export class FanStateManager {
         (unnotified as Record<keyof FanState, unknown>)[key] = patch[key];
       }
     }
-    this.recordSpeedStep(unnotified.speedStep);
     if (Object.keys(unnotified).length > 0) {
+      // A non-matching inbound DP may have overwritten this.state while transport.set() was
+      // waiting for readback confirmation. Re-apply only keys still owned by this version
+      // before notifying so state and patch never diverge across HAP and Matter adapters.
+      Object.assign(this.state, unnotified);
+      this.recordSpeedStep(unnotified.speedStep);
       this.notify(unnotified);
     }
   }

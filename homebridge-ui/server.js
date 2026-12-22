@@ -59,7 +59,7 @@ export async function handleKeysRequest(body) {
  *
  * One bad device (rate limit, removed from the account, transient network error)
  * must cost one device, not the whole batch — same skip-bad-device policy as
- * parseDevices() and platform.ts's per-device setup. `error.message` here is always
+ * parsePlatformConfig() and platform.ts's per-device setup. `error.message` here is always
  * TuyaCloud's own thrown message (Tuya's body.msg / a network-class description) —
  * never the raw error object — so the Access ID/Secret can never leak into it.
  */

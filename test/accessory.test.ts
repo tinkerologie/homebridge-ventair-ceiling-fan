@@ -3,7 +3,7 @@ import { CeilingFanAccessory } from '../src/accessory.js';
 import type { VentairDevice } from '../src/config.js';
 import { DP } from '../src/dps.js';
 import { FanStateManager } from '../src/state.js';
-import { createHomebridgeHost, FakeTuyaDevice } from './helpers/index.js';
+import { createHomebridgeHost, FakeHapStatusError, FakeTuyaDevice } from './helpers/index.js';
 
 function harness(overrides: Partial<VentairDevice> = {}) {
   const host = createHomebridgeHost();
@@ -360,6 +360,223 @@ describe('fan control', () => {
     attachAccessory(platform, fixture, device, transport);
 
     expect(fixture.services.filter(s => s.UUID === host.Service.Lightbulb.UUID)).toHaveLength(0);
+  });
+
+  it('exercises RotationDirection getter/setter, disconnected error, and failed-write rollback', async () => {
+    const { host, platform, fixture, device } = harness();
+    const transport = new FakeTuyaDevice();
+    attachAccessory(platform, fixture, device, transport);
+
+    const direction = fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationDirection)!;
+
+    // Disconnected getter throws SERVICE_COMMUNICATION_FAILURE.
+    expect(() => direction.triggerGet()).toThrow(FakeHapStatusError);
+    try {
+      direction.triggerGet();
+    } catch (err) {
+      expect((err as FakeHapStatusError).hapStatus).toBe(host.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+
+    await transport.connect();
+    expect(direction.triggerGet()).toBe(host.Characteristic.RotationDirection.CLOCKWISE);
+
+    await direction.triggerSet(host.Characteristic.RotationDirection.COUNTER_CLOCKWISE);
+    expect(transport.state[DP.direction]).toBe('reverse');
+    expect(direction.triggerGet()).toBe(host.Characteristic.RotationDirection.COUNTER_CLOCKWISE);
+
+    await direction.triggerSet(host.Characteristic.RotationDirection.CLOCKWISE);
+    expect(transport.state[DP.direction]).toBe('forward');
+    expect(direction.triggerGet()).toBe(host.Characteristic.RotationDirection.CLOCKWISE);
+
+    // Confirm 'forward' from the Fan, then reject a reverse write -> rolls back and throws HapStatusError.
+    transport.emitDps({ [DP.direction]: 'forward' });
+    vi.spyOn(transport, 'set').mockRejectedValueOnce(new Error('write failed'));
+    vi.spyOn(transport, 'get').mockRejectedValueOnce(new Error('read failed'));
+
+    await expect(direction.triggerSet(host.Characteristic.RotationDirection.COUNTER_CLOCKWISE)).rejects.toMatchObject({
+      hapStatus: host.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    });
+    expect(direction.triggerGet()).toBe(host.Characteristic.RotationDirection.CLOCKWISE);
+  });
+
+  it('exercises Lightbulb On and Brightness getters/setters, disconnected errors, and failed-write rollback', async () => {
+    const { host, platform, fixture, device } = harness({ hasLight: true });
+    const transport = new FakeTuyaDevice();
+    attachAccessory(platform, fixture, device, transport);
+
+    const lightOn = fixture.getCharacteristic(host.Service.Lightbulb, host.Characteristic.On)!;
+    const brightness = fixture.getCharacteristic(host.Service.Lightbulb, host.Characteristic.Brightness)!;
+
+    // Disconnected getters throw SERVICE_COMMUNICATION_FAILURE.
+    expect(() => lightOn.triggerGet()).toThrow(FakeHapStatusError);
+    expect(() => brightness.triggerGet()).toThrow(FakeHapStatusError);
+
+    await transport.connect();
+    expect(lightOn.triggerGet()).toBe(false);
+    expect(brightness.triggerGet()).toBe(100);
+
+    await lightOn.triggerSet(true);
+    expect(transport.state[DP.lightPower]).toBe(true);
+    expect(lightOn.triggerGet()).toBe(true);
+
+    await brightness.triggerSet(45);
+    expect(transport.state[DP.lightBrightness]).toBe(45);
+    expect(brightness.triggerGet()).toBe(45);
+
+    await lightOn.triggerSet(false);
+    expect(transport.state[DP.lightPower]).toBe(false);
+    expect(lightOn.triggerGet()).toBe(false);
+
+    // Failed light writes throw SERVICE_COMMUNICATION_FAILURE and roll back to lastConfirmed.
+    transport.emitDps({ [DP.lightPower]: false, [DP.lightBrightness]: 45 });
+    vi.spyOn(transport, 'set').mockRejectedValueOnce(new Error('light write failed'));
+    vi.spyOn(transport, 'get').mockRejectedValueOnce(new Error('read failed'));
+    await expect(lightOn.triggerSet(true)).rejects.toMatchObject({
+      hapStatus: host.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    });
+    expect(lightOn.triggerGet()).toBe(false);
+
+    vi.spyOn(transport, 'set').mockRejectedValueOnce(new Error('brightness write failed'));
+    vi.spyOn(transport, 'get').mockRejectedValueOnce(new Error('read failed'));
+    await expect(brightness.triggerSet(90)).rejects.toMatchObject({
+      hapStatus: host.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+    });
+    expect(brightness.triggerGet()).toBe(45);
+  });
+
+  it('pushes inbound Fan state updates to only the affected HAP characteristics', async () => {
+    const { host, platform, fixture, device } = harness({ hasLight: true, exposeModeSwitches: true });
+    const transport = new FakeTuyaDevice();
+    await transport.connect();
+    attachAccessory(platform, fixture, device, transport);
+
+    const fan = fixture.getService(host.Service.Fanv2)!;
+    const light = fixture.getService(host.Service.Lightbulb)!;
+    const sleep = fixture.getServiceById(host.Service.Switch, 'sleep')!;
+
+    const clearAll = () => {
+      fan.updateCharacteristic.mockClear();
+      light.updateCharacteristic.mockClear();
+      sleep.updateCharacteristic.mockClear();
+    };
+
+    // Inbound fan speed update pushes Active + RotationSpeed and persists Remembered Speed.
+    transport.emitDps({ [DP.power]: true, [DP.speed]: 4 });
+    expect(fan.updateCharacteristic.mock.calls).toEqual([
+      [host.Characteristic.Active, host.Characteristic.Active.ACTIVE],
+      [host.Characteristic.RotationSpeed, 80],
+    ]);
+    expect(light.updateCharacteristic).not.toHaveBeenCalled();
+    expect(sleep.updateCharacteristic).not.toHaveBeenCalled();
+    expect(fixture.context.lastSpeedStep).toBe(4);
+    expect(platform.api.updatePlatformAccessories).toHaveBeenCalledWith([fixture.accessory]);
+
+    // Inbound power-off pushes Active=INACTIVE while preserving remembered RotationSpeed (80%).
+    clearAll();
+    transport.emitDps({ [DP.power]: false });
+    expect(fan.updateCharacteristic.mock.calls).toEqual([
+      [host.Characteristic.Active, host.Characteristic.Active.INACTIVE],
+      [host.Characteristic.RotationSpeed, 80],
+    ]);
+    expect(light.updateCharacteristic).not.toHaveBeenCalled();
+    expect(sleep.updateCharacteristic).not.toHaveBeenCalled();
+
+    // Inbound direction update pushes ONLY RotationDirection.
+    clearAll();
+    transport.emitDps({ [DP.direction]: 'reverse' });
+    expect(fan.updateCharacteristic.mock.calls).toEqual([
+      [host.Characteristic.RotationDirection, host.Characteristic.RotationDirection.COUNTER_CLOCKWISE],
+    ]);
+    expect(light.updateCharacteristic).not.toHaveBeenCalled();
+    expect(sleep.updateCharacteristic).not.toHaveBeenCalled();
+
+    clearAll();
+    transport.emitDps({ [DP.direction]: 'forward' });
+    expect(fan.updateCharacteristic.mock.calls).toEqual([
+      [host.Characteristic.RotationDirection, host.Characteristic.RotationDirection.CLOCKWISE],
+    ]);
+
+    // Inbound mode updates push ONLY the Sleep Switch (Sleep -> true, eco -> false, Normal -> false).
+    clearAll();
+    transport.emitDps({ [DP.mode]: 'Sleep' });
+    expect(sleep.updateCharacteristic.mock.calls).toEqual([[host.Characteristic.On, true]]);
+    expect(fan.updateCharacteristic).not.toHaveBeenCalled();
+    expect(light.updateCharacteristic).not.toHaveBeenCalled();
+
+    clearAll();
+    transport.emitDps({ [DP.mode]: 'eco' });
+    expect(sleep.updateCharacteristic.mock.calls).toEqual([[host.Characteristic.On, false]]);
+    expect(fan.updateCharacteristic).not.toHaveBeenCalled();
+    expect(light.updateCharacteristic).not.toHaveBeenCalled();
+
+    clearAll();
+    transport.emitDps({ [DP.mode]: 'Normal' });
+    expect(sleep.updateCharacteristic.mock.calls).toEqual([[host.Characteristic.On, false]]);
+
+    // Inbound light power pushes ONLY Lightbulb.On.
+    clearAll();
+    transport.emitDps({ [DP.lightPower]: true });
+    expect(light.updateCharacteristic.mock.calls).toEqual([[host.Characteristic.On, true]]);
+    expect(fan.updateCharacteristic).not.toHaveBeenCalled();
+    expect(sleep.updateCharacteristic).not.toHaveBeenCalled();
+
+    // Inbound light brightness pushes ONLY Lightbulb.Brightness.
+    clearAll();
+    transport.emitDps({ [DP.lightBrightness]: 65 });
+    expect(light.updateCharacteristic.mock.calls).toEqual([[host.Characteristic.Brightness, 65]]);
+    expect(fan.updateCharacteristic).not.toHaveBeenCalled();
+    expect(sleep.updateCharacteristic).not.toHaveBeenCalled();
+  });
+
+  it('safely ignores inbound light and mode DPs when optional HAP services are disabled', async () => {
+    const { host, platform, fixture, device } = harness({ hasLight: false, exposeModeSwitches: false });
+    const transport = new FakeTuyaDevice();
+    await transport.connect();
+    attachAccessory(platform, fixture, device, transport);
+
+    const fan = fixture.getService(host.Service.Fanv2)!;
+    fan.updateCharacteristic.mockClear();
+
+    expect(() => {
+      transport.emitDps({ [DP.lightPower]: true, [DP.lightBrightness]: 55, [DP.mode]: 'Sleep' });
+    }).not.toThrow();
+    expect(fan.updateCharacteristic).not.toHaveBeenCalled();
+  });
+
+  it('pushes each affected HAP characteristic once per command with echoOnSet enabled', async () => {
+    const { host, platform, fixture, device } = harness({ hasLight: true, exposeModeSwitches: true });
+    const transport = new FakeTuyaDevice({ echoOnSet: true });
+    await transport.connect();
+    attachAccessory(platform, fixture, device, transport);
+
+    const fan = fixture.getService(host.Service.Fanv2)!;
+    const light = fixture.getService(host.Service.Lightbulb)!;
+    const sleep = fixture.getServiceById(host.Service.Switch, 'sleep')!;
+
+    await fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationSpeed)!.triggerSet(60);
+    expect(fan.updateCharacteristic.mock.calls).toEqual([
+      [host.Characteristic.Active, host.Characteristic.Active.ACTIVE],
+      [host.Characteristic.RotationSpeed, 60],
+    ]);
+
+    fan.updateCharacteristic.mockClear();
+    await fixture.getCharacteristic(host.Service.Fanv2, host.Characteristic.RotationDirection)!
+      .triggerSet(host.Characteristic.RotationDirection.COUNTER_CLOCKWISE);
+    expect(fan.updateCharacteristic.mock.calls).toEqual([
+      [host.Characteristic.RotationDirection, host.Characteristic.RotationDirection.COUNTER_CLOCKWISE],
+    ]);
+
+    light.updateCharacteristic.mockClear();
+    await fixture.getCharacteristic(host.Service.Lightbulb, host.Characteristic.On)!.triggerSet(true);
+    expect(light.updateCharacteristic.mock.calls).toEqual([[host.Characteristic.On, true]]);
+
+    light.updateCharacteristic.mockClear();
+    await fixture.getCharacteristic(host.Service.Lightbulb, host.Characteristic.Brightness)!.triggerSet(35);
+    expect(light.updateCharacteristic.mock.calls).toEqual([[host.Characteristic.Brightness, 35]]);
+
+    sleep.updateCharacteristic.mockClear();
+    await fixture.getCharacteristic(host.Service.Switch, host.Characteristic.On, 'sleep')!.triggerSet(true);
+    expect(sleep.updateCharacteristic.mock.calls).toEqual([[host.Characteristic.On, true]]);
   });
 });
 

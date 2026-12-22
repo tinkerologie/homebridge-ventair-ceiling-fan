@@ -126,7 +126,7 @@ describe('platform lifecycle', () => {
   });
 
   it('keeps the cached accessory of a device whose config failed validation', async () => {
-    // parseDevices() drops an invalid entry, but the entry is still IN the config — the
+    // parsePlatformConfig() drops an invalid entry from `devices`, but keeps its raw id in `configuredIds` — the
     // user mistyped a key, they did not remove the fan. Unregistering it here would throw
     // away its room, scenes and automations for a typo, which the plugin cannot undo.
     const host = createHomebridgeHost();
@@ -261,6 +261,24 @@ describe('platform lifecycle', () => {
 
     const transport = tuyapiMock.mock.results[0].value as { disconnect: ReturnType<typeof vi.fn> };
     expect(transport.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('sanitises format specifiers and newlines in device names when logging platform errors', async () => {
+    const host = createHomebridgeHost();
+    vi.mocked(CeilingFanAccessory).mockImplementationOnce(function () {
+      throw new Error('boom');
+    });
+
+    const badNameDevice = { ...device, id: 'a'.repeat(20), name: 'Fan %s\nFORGED', ip: '192.0.2.10' };
+    const platform = new HomebridgeVentairCeilingFan(host.log, { platform: 'x', devices: [badNameDevice] }, host.api);
+    await platform.discoverDevices();
+
+    expect(host.log.error).toHaveBeenCalledWith(
+      expect.stringContaining('Fan %%s FORGED'),
+      'boom',
+    );
+    const logged = host.log.error.mock.calls.flat().map(String).join(' ');
+    expect(logged).not.toContain('\n');
   });
 });
 

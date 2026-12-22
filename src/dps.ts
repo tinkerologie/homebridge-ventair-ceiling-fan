@@ -45,7 +45,7 @@ export type FanDirection = (typeof DIRECTIONS)[number];
 
 /** The device reports speed 1-5; 0 is represented by the power datapoint being false. */
 export const MAX_SPEED_STEP = 5;
-const PERCENT_PER_STEP = 100 / MAX_SPEED_STEP;
+export const PERCENT_PER_STEP = 100 / MAX_SPEED_STEP;
 
 /**
  * Devices with a light report brightness on their own scale. This deployment has no
@@ -56,6 +56,8 @@ export const DEFAULT_BRIGHTNESS_SCALE = 100;
 export interface DpsOptions {
   brightnessScale: number;
 }
+
+const DEFAULT_DPS_OPTIONS: DpsOptions = { brightnessScale: DEFAULT_BRIGHTNESS_SCALE };
 
 export interface FanState {
   power: boolean;
@@ -79,7 +81,7 @@ function clamp(n: number, min: number, max: number): number {
 }
 
 /** Translate a raw device payload into partial state. Absent datapoints stay absent. */
-export function toFanState(dps: Record<string, DpValue>, opts: DpsOptions): Partial<FanState> {
+export function toFanState(dps: Record<string, DpValue>, opts: DpsOptions = DEFAULT_DPS_OPTIONS): Partial<FanState> {
   const state: Partial<FanState> = {};
 
   const power = dps[DP.power];
@@ -112,7 +114,7 @@ export function toFanState(dps: Record<string, DpValue>, opts: DpsOptions): Part
 }
 
 /** Translate a state patch into the datapoints to write. Only present keys are emitted. */
-export function toDps(patch: Partial<FanState>, opts: DpsOptions): Record<string, DpValue> {
+export function toDps(patch: Partial<FanState>, opts: DpsOptions = DEFAULT_DPS_OPTIONS): Record<string, DpValue> {
   const dps: Record<string, DpValue> = {};
 
   if (patch.power !== undefined) {

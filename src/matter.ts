@@ -3,7 +3,8 @@ import type { Logging, MatterAccessory, MatterAPI } from 'homebridge';
 
 import type { VentairDevice } from './config.js';
 import { type FanState, MODE_SLEEP, stepToPercent } from './dps.js';
-import { PLUGIN_VERSION } from './settings.js';
+import { sanitizeLogLabel } from './log.js';
+import { DEVICE_MANUFACTURER, DEVICE_MODEL, PLUGIN_VERSION } from './settings.js';
 import type { FanStateManager } from './state.js';
 
 type MatterAccessoryPart = NonNullable<MatterAccessory['parts']>[number];
@@ -220,8 +221,8 @@ export class MatterFanBridge {
       UUID: this.uuid,
       displayName: this.device.name,
       deviceType: this.matterApi.deviceTypes.Fan,
-      manufacturer: 'Ventair',
-      model: 'Skyfan DC',
+      manufacturer: DEVICE_MANUFACTURER,
+      model: DEVICE_MODEL,
       serialNumber: this.device.id,
       firmwareRevision: PLUGIN_VERSION,
       context: { device: this.device },
@@ -272,7 +273,7 @@ export class MatterFanBridge {
 
   private async runCommand(action: () => Promise<void>): Promise<void> {
     if (!this.stateManager.connected) {
-      const message = `[${this.device.name}] fan is disconnected`;
+      const message = `[${sanitizeLogLabel(this.device.name)}] fan is disconnected`;
       const StatusError = this.matterApi.status?.InvalidInState ?? this.matterApi.status?.Failure;
       throw StatusError ? new StatusError(message) : new Error(message);
     }
@@ -341,7 +342,7 @@ export class MatterFanBridge {
       if (result.status === 'rejected') {
         const error = result.reason;
         this.log.debug(
-          `[${this.device.name}] Matter state push failed for ${updates[i].label}:`,
+          `[${sanitizeLogLabel(this.device.name)}] Matter state push failed for ${updates[i].label}:`,
           error instanceof Error ? error.message : error,
         );
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DP, percentToStep, stepToPercent, toDps, toFanState } from '../src/dps.js';
+import { DP, MAX_SPEED_STEP, PERCENT_PER_STEP, percentToStep, stepToPercent, toDps, toFanState } from '../src/dps.js';
 
 describe('speed conversion', () => {
   it('round-trips every step', () => {
@@ -10,6 +10,11 @@ describe('speed conversion', () => {
 
   it('maps steps to the expected percentages', () => {
     expect([0, 1, 2, 3, 4, 5].map(stepToPercent)).toEqual([0, 20, 40, 60, 80, 100]);
+  });
+
+  it('exports the canonical step count and percentage-per-step', () => {
+    expect(MAX_SPEED_STEP).toBe(5);
+    expect(PERCENT_PER_STEP).toBe(20);
   });
 
   it('clamps out-of-range percentages', () => {
@@ -52,9 +57,9 @@ describe('toFanState', () => {
     expect(toFanState({ [DP.power]: false }, { brightnessScale: 100 }).speedStep).toBeUndefined();
   });
 
-  it('scales brightness from the device range to percent', () => {
+  it('scales brightness from the device range to percent and defaults to a 0-100 scale when opts is omitted', () => {
     expect(toFanState({ [DP.lightBrightness]: 500 }, { brightnessScale: 1000 }).lightBrightness).toBe(50);
-    expect(toFanState({ [DP.lightBrightness]: 50 }, { brightnessScale: 100 }).lightBrightness).toBe(50);
+    expect(toFanState({ [DP.lightBrightness]: 50 }).lightBrightness).toBe(50);
   });
 });
 
@@ -63,8 +68,9 @@ describe('toDps', () => {
     expect(toDps({ speedStep: 4 }, { brightnessScale: 100 })).toEqual({ [DP.speed]: 4 });
   });
 
-  it('scales brightness back to the device range', () => {
+  it('scales brightness back to the device range and defaults to a 0-100 scale when opts is omitted', () => {
     expect(toDps({ lightBrightness: 50 }, { brightnessScale: 1000 })).toEqual({ [DP.lightBrightness]: 500 });
+    expect(toDps({ lightBrightness: 50 })).toEqual({ [DP.lightBrightness]: 50 });
   });
 
   it('emits only the keys present in the patch', () => {

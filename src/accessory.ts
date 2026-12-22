@@ -1,8 +1,8 @@
 import type { API, Characteristic, CharacteristicValue, HAP, Logging, PlatformAccessory, Service } from 'homebridge';
 
 import type { VentairDevice } from './config.js';
-import { type FanState, MODE_SLEEP, stepToPercent } from './dps.js';
-import { PLUGIN_VERSION } from './settings.js';
+import { type FanState, MODE_SLEEP, PERCENT_PER_STEP, stepToPercent } from './dps.js';
+import { DEVICE_MANUFACTURER, DEVICE_MODEL, PLUGIN_VERSION } from './settings.js';
 import type { FanStateManager } from './state.js';
 
 export interface CeilingFanPlatform {
@@ -32,8 +32,8 @@ export class CeilingFanAccessory {
     this.stateManager.onSpeedStepRemembered(step => this.rememberSpeedStep(step));
 
     this.accessory.getService(S.AccessoryInformation)
-      ?.setCharacteristic(Characteristic.Manufacturer, 'Ventair')
-      .setCharacteristic(Characteristic.Model, 'Skyfan DC')
+      ?.setCharacteristic(Characteristic.Manufacturer, DEVICE_MANUFACTURER)
+      .setCharacteristic(Characteristic.Model, DEVICE_MODEL)
       .setCharacteristic(Characteristic.SerialNumber, device.id)
       .setCharacteristic(Characteristic.FirmwareRevision, PLUGIN_VERSION);
 
@@ -46,7 +46,7 @@ export class CeilingFanAccessory {
       .onGet(() => this.read(() => (this.stateManager.state.power ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE)));
 
     this.fan.getCharacteristic(Characteristic.RotationSpeed)
-      .setProps({ minValue: 0, maxValue: 100, minStep: 20 })
+      .setProps({ minValue: 0, maxValue: 100, minStep: PERCENT_PER_STEP })
       .onSet(v => this.setSpeed(v))
       .onGet(() => this.read(() => this.displayedSpeedPercent()));
 

@@ -161,4 +161,18 @@ describe('FanStateManager', () => {
     await manager.setLight(true, 50);
     expect(patches).toEqual([{ lightPower: true, lightBrightness: 50 }]);
   });
+
+  it('sanitises format specifiers and newlines in fan names before logging', async () => {
+    const transport = new FakeTuyaDevice();
+    await transport.connect();
+    const log = { debug: vi.fn(), warn: vi.fn() };
+    const manager = new FanStateManager({ name: 'Fan %s\nFORGED' }, transport, log);
+
+    transport.emitDps({ [DP.power]: true });
+    expect(log.debug).toHaveBeenCalledWith('[Fan %%s FORGED] update:', expect.any(String));
+
+    vi.spyOn(transport, 'set').mockRejectedValueOnce(new Error('offline'));
+    await expect(manager.setPower(false)).rejects.toThrow('offline');
+    expect(log.warn).toHaveBeenCalledWith('[Fan %%s FORGED] write failed:', 'offline');
+  });
 });

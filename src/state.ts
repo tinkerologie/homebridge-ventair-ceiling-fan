@@ -2,16 +2,17 @@ import type { Logging } from 'homebridge';
 
 import type { VentairDevice } from './config.js';
 import {
-  DEFAULT_BRIGHTNESS_SCALE,
   type DpValue,
   type FanDirection,
   type FanState,
+  MAX_SPEED_STEP,
   MODE_NORMAL,
   MODE_SLEEP,
   percentToStep,
   toDps,
   toFanState,
 } from './dps.js';
+import { sanitizeLogLabel } from './log.js';
 import type { TuyaDevice } from './tuya/device.js';
 
 export type StateChangeListener = (patch: Partial<FanState>, state: Readonly<FanState>) => void;
@@ -31,8 +32,6 @@ export class FanStateManager {
     lightPower: false,
     lightBrightness: 100,
   };
-
-  private readonly dpsOptions = { brightnessScale: DEFAULT_BRIGHTNESS_SCALE };
 
   /**
    * Which `write()` call last touched each key of `state`. Lets a failed write's
@@ -55,16 +54,18 @@ export class FanStateManager {
 
   private readonly listeners = new Set<StateChangeListener>();
   private readonly speedStepListeners = new Set<(step: number) => void>();
+  private readonly logLabel: string;
   private initialRefresh?: Promise<void>;
   private detachDps?: () => void;
   private started = false;
   private stopped = false;
 
   constructor(
-    private readonly device: Pick<VentairDevice, 'name'>,
+    device: Pick<VentairDevice, 'name'>,
     private readonly transport: TuyaDevice,
     private readonly log: Pick<Logging, 'debug' | 'warn'>,
   ) {
+    this.logLabel = sanitizeLogLabel(device.name);
     this.detachDps = this.transport.onDps(dps => this.applyUpdate(dps));
     this.transport.onConnected(() => {
       if (this.stopped) {
@@ -77,7 +78,7 @@ export class FanStateManager {
       if (this.stopped) {
         return;
       }
-      this.log.debug(`[${this.device.name}] disconnected`);
+      this.log.debug(`[${this.logLabel}] disconnected`);
     });
   }
 
@@ -100,7 +101,7 @@ export class FanStateManager {
       return;
     }
     void this.transport.connect().catch(error => {
-      this.log.debug(`[${this.device.name}] connect failed:`, error instanceof Error ? error.message : error);
+      this.log.debug(`[${this.logLabel}] connect failed:`, error instanceof Error ? error.message : error);
     });
   }
 
@@ -124,7 +125,7 @@ export class FanStateManager {
    * speed step has been learned yet. Invalid or out-of-range values are ignored.
    */
   seedSpeedStep(step: unknown): void {
-    if (typeof step === 'number' && Number.isInteger(step) && step >= 1 && step <= 5 && this.state.speedStep === 0) {
+    if (typeof step === 'number' && Number.isInteger(step) && step >= 1 && step <= MAX_SPEED_STEP && this.state.speedStep === 0) {
       this.state.speedStep = step;
     }
   }
@@ -177,8 +178,8 @@ export class FanStateManager {
     await this.write({ lightPower });
   }
 
-  async setLightBrightness(lightBrightness: boolean | number): Promise<void> {
-    await this.write({ lightBrightness: Number(lightBrightness) });
+  async setLightBrightness(lightBrightness: number): Promise<void> {
+    await this.write({ lightBrightness });
   }
 
   async setLight(lightPower: boolean, lightBrightness: number): Promise<void> {
@@ -194,17 +195,17 @@ export class FanStateManager {
    * this write's snapshot would stomp the newer command's value even though the newer
    * write is going to succeed. See `reconcileAfterFailure` for the version-gated rollback.
    */
-  async write(patch: Partial<FanState>): Promise<void> {
+  private async write(patch: Partial<FanState>): Promise<void> {
     const version = ++this.versionCounter;
     (Object.keys(patch) as (keyof FanState)[]).forEach(key => {
       this.keyVersion[key] = version;
     });
     Object.assign(this.state, patch);
     try {
-      await this.transport.set(toDps(patch, this.dpsOptions));
+      await this.transport.set(toDps(patch));
     } catch (error) {
       await this.reconcileAfterFailure(patch, version);
-      this.log.warn(`[${this.device.name}] write failed:`, error instanceof Error ? error.message : error);
+      this.log.warn(`[${this.logLabel}] write failed:`, error instanceof Error ? error.message : error);
       throw error;
     }
     const unnotified: Partial<FanState> = {};
@@ -237,7 +238,7 @@ export class FanStateManager {
     }
     let authoritative: Partial<FanState> = {};
     try {
-      authoritative = toFanState(await this.transport.get() as Record<string, DpValue>, this.dpsOptions);
+      authoritative = toFanState(await this.transport.get());
     } catch {
       // Device unreachable too — fall back to the last confirmed device value.
     }
@@ -271,13 +272,13 @@ export class FanStateManager {
       this.applyUpdate(dps);
     } catch (error) {
       if (!this.stopped) {
-        this.log.debug(`[${this.device.name}] initial refresh failed:`, error instanceof Error ? error.message : error);
+        this.log.debug(`[${this.logLabel}] initial refresh failed:`, error instanceof Error ? error.message : error);
       }
     }
   }
 
-  private applyUpdate(dps: Record<string, unknown>): void {
-    const patch = toFanState(dps as Record<string, DpValue>, this.dpsOptions);
+  private applyUpdate(dps: Record<string, DpValue>): void {
+    const patch = toFanState(dps);
     if (Object.keys(patch).length === 0) {
       return;
     }
@@ -299,12 +300,12 @@ export class FanStateManager {
     Object.assign(this.state, patch);
     this.recordSpeedStep(patch.speedStep);
     // Debug, not info — eight fans pushing state at info level floods the log.
-    this.log.debug(`[${this.device.name}] update:`, JSON.stringify(patch));
+    this.log.debug(`[${this.logLabel}] update:`, JSON.stringify(patch));
     this.notify(patch);
   }
 
   private recordSpeedStep(step: number | undefined): void {
-    if (typeof step !== 'number' || !Number.isInteger(step) || step < 1 || step > 5) {
+    if (typeof step !== 'number' || !Number.isInteger(step) || step < 1 || step > MAX_SPEED_STEP) {
       return;
     }
     for (const listener of this.speedStepListeners) {
@@ -312,7 +313,7 @@ export class FanStateManager {
         listener(step);
       } catch (error) {
         this.log.debug(
-          `[${this.device.name}] speedStep listener threw:`,
+          `[${this.logLabel}] speedStep listener threw:`,
           error instanceof Error ? error.message : error,
         );
       }
@@ -325,7 +326,7 @@ export class FanStateManager {
         listener(patch, this.state);
       } catch (error) {
         this.log.debug(
-          `[${this.device.name}] state listener threw:`,
+          `[${this.logLabel}] state listener threw:`,
           error instanceof Error ? error.message : error,
         );
       }

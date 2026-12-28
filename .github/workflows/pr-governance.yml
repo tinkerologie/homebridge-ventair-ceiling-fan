@@ -327,7 +327,7 @@ jobs:
       issues: write
       pull-requests: write
       checks: read
-    uses: tinkerologie/.github/.github/workflows/governance-report.yml@7e5c22ca873253fd90c454d2d4175930fad0557b # shared governance
+    uses: tinkerologie/.github/.github/workflows/governance-report.yml@408c6d34956b30383c0764a1651341c045cd48ac # shared governance
     with:
       pr-number: ${{ github.event.pull_request.number }}
       result: ${{ needs.validate-template-and-issues.result }}

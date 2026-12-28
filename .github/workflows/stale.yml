@@ -19,6 +19,6 @@ jobs:
       actions: write # actions/stale saves its progress in the Actions cache between capped runs
       issues: write # label, comment on, and close stale issues
       pull-requests: write # label, comment on, and close stale pull requests
-    uses: tinkerologie/.github/.github/workflows/stale.yml@7e5c22ca873253fd90c454d2d4175930fad0557b # protected workflow-state labels
+    uses: tinkerologie/.github/.github/workflows/stale.yml@408c6d34956b30383c0764a1651341c045cd48ac # protected workflow-state labels
     with:
       debug-only: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
